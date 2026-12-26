@@ -454,10 +454,7 @@ fn metrics_pair(
     ))
 }
 
-fn validate_tick_continuity(
-    frames: &[RawTraceFrame],
-    segment: &str,
-) -> Result<(), String> {
+fn validate_tick_continuity(frames: &[RawTraceFrame], segment: &str) -> Result<(), String> {
     for (index, pair) in frames.windows(2).enumerate() {
         let [previous, current] = pair else {
             continue;
