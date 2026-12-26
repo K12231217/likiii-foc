@@ -1,0 +1,19 @@
+software/sim-replay/src/sim_to_real.rs
+  s_bab26275fe9433::t_4e40d6075055ca 440,561,565
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e652a3f42a9a63a99036fd5623fed2e8567b874d",
+  "prompts": {},
+  "sessions": {
+    "s_bab26275fe9433": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b08f-15cb-7b20-89f6-da2971250dea",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "LQY <3369604906@qq.com>"
+    }
+  }
+}
