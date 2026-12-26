@@ -1,0 +1,18 @@
+AGENTS.md
+  h_e11b342b44f5f6 4-12
+software/xtask/src/elf_audit.rs
+  h_e11b342b44f5f6 4-7,53,238-245,371-378,1008,1030-1033,1067,1069,1560-1586,1970-2009
+software/xtask/src/main.rs
+  h_e11b342b44f5f6 393,397,480,520-577,1024,1036-1063
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "d7c1d31db6f8b5478b5312d4dba7838c242eadb6",
+  "prompts": {},
+  "humans": {
+    "h_e11b342b44f5f6": {
+      "author": "LQY <3369604906@qq.com>"
+    }
+  }
+}
