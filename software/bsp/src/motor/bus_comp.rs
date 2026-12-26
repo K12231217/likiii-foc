@@ -110,7 +110,7 @@ pub fn init_ovp(ovp_code_12bit: u16) -> CompOvpState {
         w.0 = (w.0 & !(0xF << 16)) | TIM1_BDTR_BKF_N6;
     });
 
-    // RM0440 §9.2.6 SYSCFG_CFGR2 偏移 0x1C（基址 0x4001_0000）；四项锁写 1 后仅系统复位清除。
+    // RM0440 §10.2.8 SYSCFG_CFGR2 偏移 0x1C（基址 0x4001_0000）；四项锁写 1 后仅系统复位清除。
     // 直接写 0x0F：保留位与 SPF(rc_w1, bit 8) 写 0，不回读误清 SRAM 校验错误标志。
     SYSCFG.cfgr2().write(|w| {
         w.set_cll(true);
