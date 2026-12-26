@@ -54,15 +54,9 @@ fn gap_repeat_and_reverse_fail_in_both_modes_and_segments() {
             let hw_error = evaluate(mode, &broken, &valid)
                 .expect_err(&format!("{anomaly} hardware trace must be rejected"));
             assert!(hw_error.contains("hardware (hw)"), "{hw_error}");
-            assert!(
-                hw_error.contains("frame indices 2 and 3"),
-                "{hw_error}"
-            );
+            assert!(hw_error.contains("frame indices 2 and 3"), "{hw_error}");
             assert!(hw_error.contains("tick 12 ->"), "{hw_error}");
-            assert!(
-                hw_error.contains(&format!("-> {next_tick}")),
-                "{hw_error}"
-            );
+            assert!(hw_error.contains(&format!("-> {next_tick}")), "{hw_error}");
             assert!(hw_error.contains("expected 13"), "{hw_error}");
 
             let sim_error = evaluate(mode, &valid, &broken)
