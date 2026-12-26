@@ -7,13 +7,12 @@
 //! - `SYSCFG_CFGR2` 写入 `CLL | SPL | PVDL | ECCL`，使 CPU Lockup / SRAM 校验 / PVD / Flash ECC
 //!   硬件直连 TIM1 Break；`BDTR.AOE = 0` 保证绝不自动恢复出力。
 //! - `stm32-metapac 15.0.0` 缺少 `COMP6`、`DAC4` 与 `TIM1_AF1` 的类型化寄存器封装，
-//!   本模块把这 4 处裸 MMIO 读写集中封口在 `bsp` 白名单内。
+//!   本模块把这 3 处裸 MMIO 读写集中封口在 `bsp` 白名单内。
 
 use core::ptr::{read_volatile, write_volatile};
 
-use embassy_stm32::pac::{RCC, TIM1};
+use embassy_stm32::pac::{RCC, SYSCFG, TIM1};
 
-const SYSCFG_CFGR2_ADDR: usize = 0x4001_0018;
 const COMP6_CSR_ADDR: usize = 0x4001_0214;
 const TIM1_AF1_ADDR: usize = 0x4001_2C60;
 const DAC4_BASE_ADDR: usize = 0x5000_1400;
@@ -22,7 +21,6 @@ const DAC4_DHR12R2_ADDR: usize = DAC4_BASE_ADDR + 0x14;
 const DAC4_MCR_ADDR: usize = DAC4_BASE_ADDR + 0x3C;
 
 const RCC_AHB2ENR_DAC4EN: u32 = 1 << 19;
-const SYSCFG_CFGR2_LOCKS: u32 = 0x0F;
 
 const DAC4_MCR_MODE2_MASK: u32 = 0x7 << 16;
 const DAC4_MCR_MODE2_ONCHIP_NOBUF: u32 = 0b011 << 16;
@@ -112,11 +110,14 @@ pub fn init_ovp(ovp_code_12bit: u16) -> CompOvpState {
         w.0 = (w.0 & !(0xF << 16)) | TIM1_BDTR_BKF_N6;
     });
 
-    // SAFETY: RM0440 §9.2.6 SYSCFG_CFGR2 位于 0x4001_0018；写一次锁死到复位。
-    unsafe {
-        let cfgr2 = read_volatile(SYSCFG_CFGR2_ADDR as *const u32);
-        write_volatile(SYSCFG_CFGR2_ADDR as *mut u32, cfgr2 | SYSCFG_CFGR2_LOCKS);
-    }
+    // RM0440 §9.2.6 SYSCFG_CFGR2 偏移 0x1C（基址 0x4001_0000）；四项锁写 1 后仅系统复位清除。
+    // 直接写 0x0F：保留位与 SPF(rc_w1, bit 8) 写 0，不回读误清 SRAM 校验错误标志。
+    SYSCFG.cfgr2().write(|w| {
+        w.set_cll(true);
+        w.set_spl(true);
+        w.set_pvdl(true);
+        w.set_eccl(true);
+    });
 
     let _ = clear_break_if_safe();
     state()
@@ -151,14 +152,14 @@ pub fn clear_break_if_safe() -> bool {
 /// 只读回读当前硬件 OVP 链路状态。
 pub fn state() -> CompOvpState {
     // SAFETY: 均为只读 MMIO 状态寄存器读回。
-    let (dac4_code, csr, af1, cfgr2) = unsafe {
+    let (dac4_code, csr, af1) = unsafe {
         (
             (read_volatile(DAC4_DHR12R2_ADDR as *const u32) & 0x0FFF) as u16,
             read_volatile(COMP6_CSR_ADDR as *const u32),
             read_volatile(TIM1_AF1_ADDR as *const u32),
-            read_volatile(SYSCFG_CFGR2_ADDR as *const u32),
         )
     };
+    let cfgr2 = SYSCFG.cfgr2().read();
     let bdtr = TIM1.bdtr().read();
     CompOvpState {
         dac4_code,
@@ -166,7 +167,7 @@ pub fn state() -> CompOvpState {
         comp6_out: csr & COMP6_CSR_VALUE != 0,
         af1_bkcmp6e: af1 & TIM1_AF1_BKCMP6E != 0,
         bdtr_bke: bdtr.bke(),
-        syscfg_locked: (cfgr2 & SYSCFG_CFGR2_LOCKS) == SYSCFG_CFGR2_LOCKS,
+        syscfg_locked: cfgr2.cll() && cfgr2.spl() && cfgr2.pvdl() && cfgr2.eccl(),
         bif: break_flag(),
     }
 }
