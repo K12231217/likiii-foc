@@ -7,7 +7,7 @@
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use algorithms::TlsSampleInput;
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 use contracts::joint::protocol_snapshot::{FastSnapshot, FastView};
 use contracts::motor::protocol_safety::ActiveCalibration;
 use contracts::motor::protocol_types::Mode;
@@ -105,7 +105,7 @@ impl EncSnapshot {
 }
 
 static ENC_SNAPSHOT: EncSnapshot = EncSnapshot::new();
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 static FAST_SNAPSHOT: FastSnapshot = FastSnapshot::empty();
 static SAFETY_INTERLOCK: SafetyInterlock = SafetyInterlock::new();
 static CALIB_BANK: CalibrationBank = CalibrationBank::new();
@@ -115,13 +115,37 @@ pub(crate) fn publish_enc_frame(frame: &EncFrame) {
     ENC_SNAPSHOT.write(frame);
 }
 
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(any(
+    feature = "hil-enc-align",
+    not(any(
+        feature = "hil-enable-zero",
+        feature = "hil-open-loop",
+        feature = "hil-calib-rww"
+    ))
+))]
+#[inline(always)]
+pub(crate) fn read_enc_frame() -> Option<EncFrame> {
+    let s0 = ENC_SNAPSHOT.seq.load(Ordering::Acquire);
+    if s0 & 1 != 0 {
+        return None;
+    }
+    let w = &ENC_SNAPSHOT.words;
+    let frame = EncFrame {
+        t_us: w[0].load(Ordering::Relaxed),
+        theta_e_rad: f32::from_bits(w[1].load(Ordering::Relaxed)),
+        omega_e_rad_s: f32::from_bits(w[2].load(Ordering::Relaxed)),
+        health_flags: w[3].load(Ordering::Relaxed),
+    };
+    (s0 == ENC_SNAPSHOT.seq.load(Ordering::Acquire)).then_some(frame)
+}
+
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 #[inline(always)]
 pub(crate) fn publish_fast(view: &FastView) {
     FAST_SNAPSHOT.write(view);
 }
 
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 #[inline(always)]
 pub(crate) fn fast_snapshot() -> Option<FastView> {
     FAST_SNAPSHOT.read_retry()
@@ -226,7 +250,8 @@ pub(crate) fn calib_dropped() -> u32 {
 #[cfg(not(any(
     feature = "hil-enable-zero",
     feature = "hil-open-loop",
-    feature = "hil-calib-rww"
+    feature = "hil-calib-rww",
+    feature = "hil-enc-align"
 )))]
 mod normal {
     use super::*;
@@ -336,22 +361,6 @@ mod normal {
     static RAW_HEALTH_OK: AtomicU32 = AtomicU32::new(0);
     static SAFETY_REASON_ATOMIC: AtomicU32 = AtomicU32::new(0xFF);
     static FAULT_CODE_ATOMIC: AtomicU8 = AtomicU8::new(FaultCode::None as u8);
-
-    #[inline(always)]
-    pub(crate) fn read_enc_frame() -> Option<EncFrame> {
-        let s0 = ENC_SNAPSHOT.seq.load(Ordering::Acquire);
-        if s0 & 1 != 0 {
-            return None;
-        }
-        let w = &ENC_SNAPSHOT.words;
-        let frame = EncFrame {
-            t_us: w[0].load(Ordering::Relaxed),
-            theta_e_rad: f32::from_bits(w[1].load(Ordering::Relaxed)),
-            omega_e_rad_s: f32::from_bits(w[2].load(Ordering::Relaxed)),
-            health_flags: w[3].load(Ordering::Relaxed),
-        };
-        (s0 == ENC_SNAPSHOT.seq.load(Ordering::Acquire)).then_some(frame)
-    }
 
     #[inline(always)]
     pub(crate) fn rearm_interlock() {
@@ -469,6 +478,7 @@ mod normal {
 #[cfg(not(any(
     feature = "hil-enable-zero",
     feature = "hil-open-loop",
-    feature = "hil-calib-rww"
+    feature = "hil-calib-rww",
+    feature = "hil-enc-align"
 )))]
 pub(crate) use normal::*;

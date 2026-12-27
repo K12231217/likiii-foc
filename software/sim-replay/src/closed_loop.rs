@@ -16,6 +16,7 @@ use foc_fast_core::motor::chain_mit::{mit_impedance, MitCommand, MitFeedback, Mi
 use foc_fast_core::motor::chain_sampling::{SampleClass, WindowMask};
 use foc_fast_core::motor::chain_sense::SenseParams;
 use foc_fast_core::motor::chain_svpwm::DeadtimeCompState;
+use foc_fast_core::motor::service_math::{electrical_angle, electrical_omega};
 use motor_safety::{CalibrationBank, RawSafetyInput, SafetySupervisor};
 
 use crate::units::{Amps, AmpsPerLsb, BridgeState, Lsb, Seconds, Volts};
@@ -183,6 +184,7 @@ pub struct WaveSample {
     pub duty_peak: f64,
     pub tls_ready: bool,
     pub gain_err_ppm: f64,
+    pub theta_e_fb: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -212,6 +214,9 @@ pub struct ClosedLoopConfig {
     pub encoder_model: EncoderModel,
     pub record_waveform: bool,
     pub current_bw_rad_s: f64,
+    pub enc_mech_zero_rad: f64,
+    pub enc_dir: i8,
+    pub phys_enc_dir: i8,
 }
 
 impl ClosedLoopConfig {
@@ -242,6 +247,9 @@ impl ClosedLoopConfig {
             encoder_model: EncoderModel::Ideal,
             record_waveform: false,
             current_bw_rad_s: f64::from(policy::CURRENT_BW_RAD_S),
+            enc_mech_zero_rad: 0.0,
+            enc_dir: 1,
+            phys_enc_dir: 1,
         }
     }
 
@@ -282,6 +290,21 @@ impl ClosedLoopConfig {
         }
         if !self.current_bw_rad_s.is_finite() || self.current_bw_rad_s <= 0.0 {
             return Err(format!("current_bw_rad_s 非法：{}", self.current_bw_rad_s));
+        }
+        if !self.enc_mech_zero_rad.is_finite()
+            || self.enc_mech_zero_rad.is_sign_negative()
+            || !(0.0..TAU).contains(&self.enc_mech_zero_rad)
+        {
+            return Err(format!(
+                "enc_mech_zero_rad 必须在 [0, TAU) 且有限、禁止 -0.0：{}",
+                self.enc_mech_zero_rad
+            ));
+        }
+        if !matches!(self.enc_dir, -1 | 1) {
+            return Err(format!("enc_dir 只能为 ±1：{}", self.enc_dir));
+        }
+        if !matches!(self.phys_enc_dir, -1 | 1) {
+            return Err(format!("phys_enc_dir 只能为 ±1：{}", self.phys_enc_dir));
         }
         if let TargetMode::Mit(mit) = self.target_mode {
             mit.validate()?;
@@ -807,6 +830,44 @@ fn quantize_mech_angle(theta_rad: f64) -> f64 {
     (theta_rad * counts / TAU).round() * TAU / counts
 }
 
+fn wrap_tau_f64(x: f64) -> f64 {
+    if !x.is_finite() || x.abs() > 1.0e4 {
+        return 0.0;
+    }
+    let mut r = x % TAU;
+    if r < 0.0 {
+        r += TAU;
+    } else if r >= TAU {
+        r -= TAU;
+    }
+    if (0.0..TAU).contains(&r) {
+        r
+    } else {
+        0.0
+    }
+}
+
+fn encoder_feedback(config: &ClosedLoopConfig, plant: &PlantState) -> (f64, f64) {
+    if config.enc_mech_zero_rad == 0.0 && config.enc_dir == 1 && config.phys_enc_dir == 1 {
+        return (plant.theta_e, f64::from(POLE_PAIRS) * plant.omega_m);
+    }
+    let theta_mech = plant.theta_e / f64::from(POLE_PAIRS);
+    let raw = wrap_tau_f64(f64::from(config.phys_enc_dir) * theta_mech + config.enc_mech_zero_rad);
+    let theta_e = f64::from(electrical_angle(
+        raw as f32,
+        config.enc_mech_zero_rad as f32,
+        config.enc_dir,
+        POLE_PAIRS,
+    ));
+    let omega_mech = f64::from(config.phys_enc_dir) * plant.omega_m;
+    let omega_e = f64::from(electrical_omega(
+        omega_mech as f32,
+        config.enc_dir,
+        POLE_PAIRS,
+    ));
+    (theta_e, omega_e)
+}
+
 fn clamp_encoder_omega(omega_rad_s: f64) -> f64 {
     let limit = rpm_to_rad_s(f64::from(policy::ENC_MECH_RPM_MAX));
     omega_rad_s.clamp(-limit, limit)
@@ -968,6 +1029,7 @@ pub fn run_closed_loop(config: &ClosedLoopConfig) -> Result<ClosedLoopReport, St
     let sub_dt = T_PWM_S / f64::from(config.substeps);
 
     for tick in 0..config.ticks {
+        let (theta_e_fb, omega_e_fb) = encoder_feedback(config, &plant);
         let [phase_true_a, _, _] = phase_currents(plant);
         iq_samples.push(plant.i_q);
         phase_a_samples.push(phase_true_a.raw());
@@ -1075,8 +1137,8 @@ pub fn run_closed_loop(config: &ClosedLoopConfig) -> Result<ClosedLoopReport, St
         if armed {
             let input = fast_input(
                 code,
-                plant.theta_e,
-                f64::from(POLE_PAIRS) * plant.omega_m,
+                theta_e_fb,
+                omega_e_fb,
                 DqTarget {
                     d_amps: config.id_ref_a as f32,
                     q_amps: iq_ref as f32,
@@ -1161,6 +1223,7 @@ pub fn run_closed_loop(config: &ClosedLoopConfig) -> Result<ClosedLoopReport, St
                 duty_peak: duty_peak_tick,
                 tls_ready,
                 gain_err_ppm,
+                theta_e_fb,
             });
         }
 

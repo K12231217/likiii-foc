@@ -25,6 +25,7 @@ static CALIB_FAULT: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_OFF_MILLI: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 static SAFE_OFF_LSB: [AtomicI32; 3] = [const { AtomicI32::new(0) }; 3];
 static SAFE_OFF_VALID: AtomicU8 = AtomicU8::new(0);
+#[cfg(not(feature = "hil-enc-align"))]
 static PERSIST_REQUEST: AtomicU32 = AtomicU32::new(0);
 static FLASH_WRITE_BUSY: AtomicU32 = AtomicU32::new(0);
 
@@ -233,7 +234,9 @@ pub(crate) fn load_boot(
         }
         Err(_) => (None, None, None),
     };
-    let (mut calib, mut rejected, mut slot, mut seq) = (None, false, 0u8, 0u32);
+    let (mut calib, mut slot, mut seq) = (None, 0u8, 0u32);
+    #[cfg(not(feature = "hil-enc-align"))]
+    let mut rejected = false;
     if let Some(sel) = selection {
         let off = sel.record.offset_enable_code();
         let ok = off
@@ -250,7 +253,6 @@ pub(crate) fn load_boot(
             slot = sel.slot.as_u8();
             seq = sel.record.seq;
         } else {
-            rejected = true;
             defmt::warn!(
                 "boot_calib conflict slot={=u8} seq={=u32} saved={},{},{} measured={},{},{}",
                 sel.slot.as_u8(),
@@ -262,8 +264,14 @@ pub(crate) fn load_boot(
                 zero_offset[1],
                 zero_offset[2]
             );
-            pwm.coast();
-            *bridge_enabled = false;
+            #[cfg(feature = "hil-enc-align")]
+            let _ = (pwm, bridge_enabled);
+            #[cfg(not(feature = "hil-enc-align"))]
+            {
+                rejected = true;
+                pwm.coast();
+                *bridge_enabled = false;
+            }
         }
     }
     let bank_synced = calib.is_some_and(ipc::publish_calibration);
@@ -276,7 +284,10 @@ pub(crate) fn load_boot(
     BootLoad {
         selection,
         calib,
+        #[cfg(not(feature = "hil-enc-align"))]
         rejected,
+        #[cfg(feature = "hil-enc-align")]
+        rejected: false,
     }
 }
 
@@ -293,6 +304,7 @@ pub(crate) struct PersistOutcome {
     pub(crate) seq: u32,
 }
 
+#[cfg(not(feature = "hil-enc-align"))]
 pub(crate) fn service_persist_request(store: &mut CalibStore) -> Option<PersistOutcome> {
     (PERSIST_REQUEST.swap(0, Ordering::AcqRel) != 0).then(|| persist_calib(store))
 }
@@ -303,7 +315,7 @@ fn safe_off_lsb() -> [i16; 3] {
         .map(|s| s.load(Ordering::Relaxed) as i16)
 }
 
-fn frozen_candidate() -> FrozenCalib {
+fn live_frozen_base() -> FrozenCalib {
     if let Some(cal) = ipc::calibration_snapshot().filter(|c| c.is_valid() && c.generation > 0) {
         return FrozenCalib {
             offset_enable_lsb: cal
@@ -312,6 +324,8 @@ fn frozen_candidate() -> FrozenCalib {
             offset_safe_off_lsb: safe_off_lsb(),
             gain_q14: [gain_to_q14(cal.gain[1]), gain_to_q14(cal.gain[2])],
             ovp_mv: policy::VBUS_OVP_MV as u16,
+            enc_mech_zero_bits: 0,
+            enc_dir: 1,
         };
     }
     let offsets = ACTIVE_OFF_MILLI
@@ -322,21 +336,34 @@ fn frozen_candidate() -> FrozenCalib {
         offset_safe_off_lsb: safe_off_lsb(),
         gain_q14: [GAIN_Q14_ONE; 2],
         ovp_mv: policy::VBUS_OVP_MV as u16,
+        enc_mech_zero_bits: 0,
+        enc_dir: 1,
     }
 }
 
-fn bridge_armed() -> bool {
+#[cfg(not(feature = "hil-enc-align"))]
+fn frozen_candidate(store: &CalibStore) -> Option<FrozenCalib> {
+    let (zero_rad, enc_dir) = store.active()?.record.enc_align()?;
+    let mut frozen = live_frozen_base();
+    frozen.enc_mech_zero_bits = zero_rad.to_bits();
+    frozen.enc_dir = enc_dir;
+    Some(frozen)
+}
+
+pub(crate) fn bridge_armed() -> bool {
     let moe = TIM1_REGS.bdtr().read().moe();
     #[cfg(not(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     )))]
     return ipc::bridge_on() || moe;
     #[cfg(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     ))]
     moe
 }
@@ -355,7 +382,7 @@ fn write_and_confirm(
     store.confirm(&readback).map_err(|e| e.as_u8())
 }
 
-fn persist_calib(store: &mut CalibStore) -> PersistOutcome {
+fn persist_frozen(store: &mut CalibStore, frozen: &FrozenCalib) -> PersistOutcome {
     let mut out = PersistOutcome::default();
     if CALIB_FAULT.load(Ordering::Acquire) != 0 || ipc::interlock_latched() {
         return PersistOutcome { fault: 12, ..out };
@@ -370,9 +397,8 @@ fn persist_calib(store: &mut CalibStore) -> PersistOutcome {
     if FLASH_WRITE_BUSY.swap(1, Ordering::AcqRel) != 0 {
         return PersistOutcome { fault: 8, ..out };
     }
-    let frozen = frozen_candidate();
     let uid = service_calib::uid96();
-    match store.request(&frozen, &uid, false) {
+    match store.request(frozen, &uid, false) {
         Ok(CommitAction::Unchanged) => {
             if let Some(active) = store.active() {
                 out.slot = active.slot.as_u8();
@@ -394,4 +420,27 @@ fn persist_calib(store: &mut CalibStore) -> PersistOutcome {
     }
     FLASH_WRITE_BUSY.store(0, Ordering::Release);
     out
+}
+
+#[cfg(not(feature = "hil-enc-align"))]
+fn persist_calib(store: &mut CalibStore) -> PersistOutcome {
+    match frozen_candidate(store) {
+        Some(frozen) => persist_frozen(store, &frozen),
+        None => PersistOutcome {
+            fault: 14,
+            ..PersistOutcome::default()
+        },
+    }
+}
+
+#[cfg(feature = "hil-enc-align")]
+pub(crate) fn persist_enc_align(
+    store: &mut CalibStore,
+    zero_rad: f32,
+    enc_dir: i8,
+) -> PersistOutcome {
+    let mut frozen = live_frozen_base();
+    frozen.enc_mech_zero_bits = zero_rad.to_bits();
+    frozen.enc_dir = enc_dir;
+    persist_frozen(store, &frozen)
 }

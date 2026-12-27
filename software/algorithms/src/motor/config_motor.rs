@@ -7,6 +7,7 @@ pub const PHASE_TO_PHASE_L_H: f32 = 4.76e-3;
 pub const R_OHM: f32 = PHASE_TO_PHASE_R_OHM / 2.0;
 pub const L_H: f32 = PHASE_TO_PHASE_L_H / 2.0;
 pub const POLE_PAIRS: u32 = 14;
+const _: () = assert!(POLE_PAIRS == contracts::motor::protocol_calib::ENC_POLE_PAIRS as u32);
 pub const KT_NM_PER_A: f32 = 0.23;
 pub const KV_RPM_PER_V: f32 = 43.0;
 pub const FLUX_WB: f32 = KT_NM_PER_A / (1.5 * POLE_PAIRS as f32);

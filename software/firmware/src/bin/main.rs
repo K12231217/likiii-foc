@@ -5,9 +5,14 @@
 #[cfg(any(
     all(feature = "hil-enable-zero", feature = "hil-open-loop"),
     all(feature = "hil-calib-rww", feature = "hil-open-loop"),
-    all(feature = "hil-calib-rww", feature = "hil-enable-zero")
+    all(feature = "hil-calib-rww", feature = "hil-enable-zero"),
+    all(feature = "hil-enc-align", feature = "hil-enable-zero"),
+    all(feature = "hil-enc-align", feature = "hil-open-loop"),
+    all(feature = "hil-enc-align", feature = "hil-calib-rww")
 ))]
-compile_error!("hil-enable-zero, hil-open-loop and hil-calib-rww are mutually exclusive");
+compile_error!(
+    "hil-enable-zero, hil-open-loop, hil-calib-rww and hil-enc-align are mutually exclusive"
+);
 
 mod calibration;
 mod diagnostics;
@@ -17,6 +22,7 @@ mod trace;
 
 use core::panic::PanicInfo;
 
+#[cfg(not(feature = "hil-enc-align"))]
 use algorithms::motor::config_motor;
 use algorithms::motor::config_policy as policy;
 use algorithms::motor::service_gate::CalibStore;
@@ -36,6 +42,7 @@ use bsp::motor::{service_ccm, service_clock};
 use contracts::joint::config_budget::{ISR_BUDGET_US, SYS_CLK_HZ};
 use contracts::joint::protocol_faults::FaultCode;
 use contracts::joint::protocol_fsm::SysEvent;
+#[cfg(not(feature = "hil-enc-align"))]
 use contracts::motor::config_hw;
 use contracts::motor::protocol_calib::{
     DualWindowSettler, OffsetFault, OffsetInput, OffsetWindow, OFFSET_MID_CODE,
@@ -51,6 +58,19 @@ use embassy_stm32::pac::{RCC, TIM1 as TIM1_REGS};
 use foc_fast_core::motor::chain_fast::FastLoop;
 use foc_fast_core::motor::chain_sampling::{SampleClass, WindowMask};
 use foc_fast_core::motor::chain_sense::SenseParams;
+#[cfg(any(
+    feature = "hil-open-loop",
+    feature = "hil-enc-align",
+    not(any(
+        feature = "hil-enable-zero",
+        feature = "hil-open-loop",
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
+    ))
+))]
+use foc_fast_core::motor::service_math::wrap_tau;
+#[cfg(not(feature = "hil-enc-align"))]
+use foc_fast_core::motor::service_math::{electrical_angle, electrical_omega};
 use motor_safety::{RawSafetyInput, SafetySupervisor};
 use rtic::app;
 use rtic_monotonics::systick::prelude::*;
@@ -59,7 +79,8 @@ use algorithms::joint::service_supervisor::{Supervisor, SupervisorEvent, TaskId}
 #[cfg(not(any(
     feature = "hil-enable-zero",
     feature = "hil-open-loop",
-    feature = "hil-calib-rww"
+    feature = "hil-calib-rww",
+    feature = "hil-enc-align"
 )))]
 use {
     algorithms::clear_fault_gate,
@@ -71,7 +92,7 @@ use {
     contracts::joint::protocol_icd::{fb_diag_id, fb_id, CLASSIC_CAN_MAX_BYTES, TTL_MS_NONE},
     contracts::joint::protocol_wire::{amps_to_ma, ma_to_amps},
 };
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 use {
     contracts::joint::config_budget::ISR_PERIOD_US,
     contracts::joint::protocol_faults::{StatusWord, SAMPLE_VALID_BIT, WINDOW_OK_BIT},
@@ -95,9 +116,8 @@ const ENC_DT_MIN_US: u32 = policy::ENC_CTRL_PERIOD_US / 2;
 const ENC_OMEGA_MECH_MAX_RAD_S: f32 = policy::ENC_MECH_RPM_MAX * core::f32::consts::TAU / 60.0;
 const ENC_ARM_OK_FRAMES: u8 = 20;
 const ENC_RESET_HOLDOFF_FRAMES: u16 = 20;
-const ENC_MECH_ZERO_RAD: f32 = 0.0;
 const ENC_EXTRAP_MAX_US: u32 = policy::ENC_EXTRAP_MAX_US;
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 const FAST_PUB_DIV: u8 = 20;
 
 const ENC_FLAG_OK: u32 = 1;
@@ -156,25 +176,6 @@ fn calibration_window_mask(duty: Duty) -> WindowMask {
 }
 
 #[inline]
-fn wrap_tau(x: f32) -> f32 {
-    if !x.is_finite() || x.abs() > 1.0e4 {
-        return 0.0;
-    }
-    let k = (x / core::f32::consts::TAU) as i32;
-    let mut r = x - (k as f32) * core::f32::consts::TAU;
-    if r >= core::f32::consts::TAU {
-        r -= core::f32::consts::TAU;
-    } else if r < 0.0 {
-        r += core::f32::consts::TAU;
-    }
-    if (0.0..core::f32::consts::TAU).contains(&r) {
-        r
-    } else {
-        0.0
-    }
-}
-
-#[inline]
 fn clamp_omega_mech(omega: f32) -> f32 {
     if omega.is_finite() {
         omega.clamp(-ENC_OMEGA_MECH_MAX_RAD_S, ENC_OMEGA_MECH_MAX_RAD_S)
@@ -183,7 +184,7 @@ fn clamp_omega_mech(omega: f32) -> f32 {
     }
 }
 
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 #[inline]
 fn finite_or_zero(x: f32) -> f32 {
     if x.is_finite() {
@@ -193,7 +194,7 @@ fn finite_or_zero(x: f32) -> f32 {
     }
 }
 
-#[cfg(not(feature = "hil-open-loop"))]
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 const fn fault_code_for(reason: TripReason) -> FaultCode {
     match reason {
         TripReason::OverCurrentRaw | TripReason::KclRho | TripReason::RailClip => {
@@ -264,7 +265,8 @@ unsafe fn HardFault(_ef: &ExceptionFrame) -> ! {
 #[cfg(not(any(
     feature = "hil-enable-zero",
     feature = "hil-open-loop",
-    feature = "hil-calib-rww"
+    feature = "hil-calib-rww",
+    feature = "hil-enc-align"
 )))]
 mod cmd_ctrl {
     use super::*;
@@ -493,7 +495,7 @@ mod cmd_ctrl {
 )]
 mod app {
     use super::*;
-    #[cfg(not(feature = "hil-open-loop"))]
+    #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
     struct FastState {
         last_code: [u16; 3],
         last_vbus_raw: u16,
@@ -502,19 +504,22 @@ mod app {
         #[cfg(not(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         )))]
         enc_frame: ipc::EncFrame,
         #[cfg(not(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         )))]
         enc_have: bool,
         #[cfg(not(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         )))]
         cmd_run: bool,
         enc_theta_e: f32,
@@ -547,7 +552,7 @@ mod app {
         last_duty: Duty,
         window_mask: WindowMask,
         cal_snapshot: ActiveCalibration,
-        #[cfg(not(feature = "hil-open-loop"))]
+        #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
         fast_io: FastState,
         #[cfg(feature = "hil-open-loop")]
         ol: OpenLoopState,
@@ -562,6 +567,10 @@ mod app {
         enc_omega_mech: f32,
         enc_theta_e_rad: f32,
         enc_omega_e_rad_s: f32,
+        #[cfg(not(feature = "hil-enc-align"))]
+        enc_mech_zero_rad: f32,
+        #[cfg(not(feature = "hil-enc-align"))]
+        enc_dir: i8,
         enc_ok_frames: u8,
         enc_reset_holdoff: u16,
         enc_armed: bool,
@@ -587,7 +596,8 @@ mod app {
     #[cfg(not(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     )))]
     #[inline(always)]
     fn revoke_run(current: &mut CurrentState) {
@@ -615,7 +625,8 @@ mod app {
     #[cfg(not(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     )))]
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     #[inline(never)]
@@ -684,7 +695,8 @@ mod app {
     #[cfg(not(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     )))]
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     #[inline(never)]
@@ -696,7 +708,8 @@ mod app {
     #[cfg(not(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     )))]
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     #[inline(never)]
@@ -743,7 +756,8 @@ mod app {
     #[cfg(not(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     )))]
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     #[inline(never)]
@@ -765,7 +779,7 @@ mod app {
         }
     }
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
-    #[cfg(not(feature = "hil-open-loop"))]
+    #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
     #[inline(never)]
     fn run_fast_step(
         current: &mut CurrentState,
@@ -862,7 +876,7 @@ mod app {
         }
         duty
     }
-    #[cfg(not(feature = "hil-open-loop"))]
+    #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     #[inline(never)]
     fn maybe_publish_fast(current: &mut CurrentState, now_us: u32) {
@@ -874,7 +888,7 @@ mod app {
             current.fast_io.fast_pub_ticks -= 1;
         }
     }
-    #[cfg(not(feature = "hil-open-loop"))]
+    #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     #[inline(never)]
     fn fill_fast_view(current: &mut CurrentState, now_us: u32, cycles: u32) {
@@ -939,7 +953,8 @@ mod app {
         #[cfg(not(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         )))]
         let can_state = {
             let can = Can::new(
@@ -964,7 +979,8 @@ mod app {
         #[cfg(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         ))]
         let can_state = {
             let s = CanState {
@@ -1067,8 +1083,11 @@ mod app {
         calibration::sample_sleep_offset(&mut adc);
         let wake_ok = pwm.wake().is_ok();
         let boot_sample = calibration::sample_boot_offset(&mut adc, wake_ok, vbus_boot);
-        let mut bridge_enabled = cfg!(any(feature = "hil-enable-zero", feature = "hil-open-loop"))
-            && wake_ok
+        let mut bridge_enabled = cfg!(any(
+            feature = "hil-enable-zero",
+            feature = "hil-open-loop",
+            feature = "hil-enc-align"
+        )) && wake_ok
             && !vbus_over
             && !vbus_under
             && !comp.bif
@@ -1193,6 +1212,11 @@ mod app {
             }
         }
         let boot = calibration::load_boot(&mut zero_offset, &mut pwm, &mut bridge_enabled);
+        #[cfg(not(feature = "hil-enc-align"))]
+        let (enc_mech_zero_rad, enc_dir) = boot
+            .selection
+            .and_then(|selection| selection.record.enc_align())
+            .unwrap_or((0.0, 1));
         let mut sense = SenseParams::nominal();
         sense.offset_code = zero_offset;
         calibration::store_active_offset(zero_offset);
@@ -1230,7 +1254,8 @@ mod app {
         #[cfg(not(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         )))]
         ipc::publish_can_beat(boot_beat);
         let _ = calib::spawn();
@@ -1239,7 +1264,8 @@ mod app {
         #[cfg(not(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         )))]
         let _ = can::spawn();
         defmt::info!("current=go (20 kHz TIM1_UP, Wave 2 S->F->validate_duty->CCR)");
@@ -1254,6 +1280,8 @@ mod app {
         } else {
             None
         };
+        #[cfg(feature = "hil-enc-align")]
+        hil::align_init();
         pwm.enable_update_irq();
         (
             Shared {},
@@ -1273,7 +1301,7 @@ mod app {
                     last_duty: Duty::Coast,
                     window_mask: WindowMask { valid: [false; 3] },
                     cal_snapshot: ActiveCalibration::default(),
-                    #[cfg(not(feature = "hil-open-loop"))]
+                    #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
                     fast_io: FastState {
                         last_code: [0; 3],
                         last_vbus_raw: 0,
@@ -1282,7 +1310,8 @@ mod app {
                         #[cfg(not(any(
                             feature = "hil-enable-zero",
                             feature = "hil-open-loop",
-                            feature = "hil-calib-rww"
+                            feature = "hil-calib-rww",
+                            feature = "hil-enc-align"
                         )))]
                         enc_frame: ipc::EncFrame {
                             t_us: 0,
@@ -1293,13 +1322,15 @@ mod app {
                         #[cfg(not(any(
                             feature = "hil-enable-zero",
                             feature = "hil-open-loop",
-                            feature = "hil-calib-rww"
+                            feature = "hil-calib-rww",
+                            feature = "hil-enc-align"
                         )))]
                         enc_have: false,
                         #[cfg(not(any(
                             feature = "hil-enable-zero",
                             feature = "hil-open-loop",
-                            feature = "hil-calib-rww"
+                            feature = "hil-calib-rww",
+                            feature = "hil-enc-align"
                         )))]
                         cmd_run: false,
                         enc_theta_e: 0.0,
@@ -1343,6 +1374,10 @@ mod app {
                     enc_omega_mech: 0.0,
                     enc_theta_e_rad: 0.0,
                     enc_omega_e_rad_s: 0.0,
+                    #[cfg(not(feature = "hil-enc-align"))]
+                    enc_mech_zero_rad,
+                    #[cfg(not(feature = "hil-enc-align"))]
+                    enc_dir,
                     enc_ok_frames: 0,
                     enc_reset_holdoff: 0,
                     enc_armed: false,
@@ -1377,13 +1412,14 @@ mod app {
         #[cfg(not(any(
             feature = "hil-enable-zero",
             feature = "hil-open-loop",
-            feature = "hil-calib-rww"
+            feature = "hil-calib-rww",
+            feature = "hil-enc-align"
         )))]
         if current.safety.state() == SafetyState::Armed {
             update_command(current, now_us);
             update_encoder_view(current, now_us);
         }
-        #[cfg(not(feature = "hil-open-loop"))]
+        #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
         let fast_frame = (current.safety.state() == SafetyState::Armed).then(|| {
             let (sin, cos) = sin_cos(current.fast_io.enc_theta_e);
             SinCos { sin, cos }
@@ -1397,7 +1433,8 @@ mod app {
                 #[cfg(not(any(
                     feature = "hil-enable-zero",
                     feature = "hil-open-loop",
-                    feature = "hil-calib-rww"
+                    feature = "hil-calib-rww",
+                    feature = "hil-enc-align"
                 )))]
                 reset_health(now_us);
                 let tick = current.last_tick.wrapping_add(1);
@@ -1419,7 +1456,7 @@ mod app {
                     coast_and_trip(current, TripReason::OverVoltage);
                 }
                 let all_valid = sample.valid_mask == VALID_MASK_ALL;
-                #[cfg(not(feature = "hil-open-loop"))]
+                #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
                 {
                     current.fast_io.last_code = sample.raw.code;
                     current.fast_io.last_vbus_raw = sample.vbus_raw;
@@ -1448,22 +1485,45 @@ mod app {
                 } else {
                     sync_calibration(current);
                     let duty = if current.bridge_enabled {
-                        if cfg!(feature = "hil-enable-zero") {
-                            Duty::zero_modulation()
-                        } else {
-                            #[cfg(feature = "hil-open-loop")]
-                            {
-                                step_open_loop(
-                                    current,
-                                    sample.raw.code,
-                                    sample.vbus_raw,
-                                    sample.tim1_cnt,
-                                    &mut ol_freeze,
-                                )
+                        #[cfg(feature = "hil-enc-align")]
+                        {
+                            match hil::step_align(
+                                &mut current.fast,
+                                sample.raw.code,
+                                sample.vbus_raw,
+                            ) {
+                                Some(duty) => duty,
+                                None => {
+                                    current.pwm.coast();
+                                    current.bridge_enabled = false;
+                                    Duty::Coast
+                                }
                             }
-                            #[cfg(not(feature = "hil-open-loop"))]
-                            {
-                                run_fast_step(current, sample.raw.code, sample.vbus_raw, fast_frame)
+                        }
+                        #[cfg(not(feature = "hil-enc-align"))]
+                        {
+                            if cfg!(feature = "hil-enable-zero") {
+                                Duty::zero_modulation()
+                            } else {
+                                #[cfg(feature = "hil-open-loop")]
+                                {
+                                    step_open_loop(
+                                        current,
+                                        sample.raw.code,
+                                        sample.vbus_raw,
+                                        sample.tim1_cnt,
+                                        &mut ol_freeze,
+                                    )
+                                }
+                                #[cfg(not(feature = "hil-open-loop"))]
+                                {
+                                    run_fast_step(
+                                        current,
+                                        sample.raw.code,
+                                        sample.vbus_raw,
+                                        fast_frame,
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -1474,7 +1534,8 @@ mod app {
                 #[cfg(not(any(
                     feature = "hil-enable-zero",
                     feature = "hil-open-loop",
-                    feature = "hil-calib-rww"
+                    feature = "hil-calib-rww",
+                    feature = "hil-enc-align"
                 )))]
                 if current.safety.state() != SafetyState::Armed
                     || ipc::mode_u8_relaxed() == Mode::Fault.as_u8()
@@ -1522,11 +1583,11 @@ mod app {
                 push_trace_and_queue(sample.raw.tick, sample.raw.code, status, freeze_reason);
             }
         }
-        #[cfg(not(feature = "hil-open-loop"))]
+        #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
         maybe_publish_fast(current, now_us);
         current.trace.sync_loop_low();
         let elapsed = current.dwt.now_cycles().wrapping_sub(start);
-        #[cfg(not(feature = "hil-open-loop"))]
+        #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
         {
             current.fast_io.last_elapsed = elapsed;
         }
@@ -1588,13 +1649,15 @@ mod app {
             #[cfg(not(any(
                 feature = "hil-enable-zero",
                 feature = "hil-open-loop",
-                feature = "hil-calib-rww"
+                feature = "hil-calib-rww",
+                feature = "hil-enc-align"
             )))]
             supervisor.beat(TaskId::Can, ipc::can_beat_us());
             #[cfg(any(
                 feature = "hil-enable-zero",
                 feature = "hil-open-loop",
-                feature = "hil-calib-rww"
+                feature = "hil-calib-rww",
+                feature = "hil-enc-align"
             ))]
             supervisor.beat(TaskId::Can, now);
             match supervisor.poll(now, fsm.mode() == Mode::Run) {
@@ -1611,7 +1674,8 @@ mod app {
             #[cfg(not(any(
                 feature = "hil-enable-zero",
                 feature = "hil-open-loop",
-                feature = "hil-calib-rww"
+                feature = "hil-calib-rww",
+                feature = "hil-enc-align"
             )))]
             {
                 if ipc::interlock_latched() && fsm.fault_code().is_none() {
@@ -1661,7 +1725,8 @@ mod app {
     #[cfg(not(any(
         feature = "hil-enable-zero",
         feature = "hil-open-loop",
-        feature = "hil-calib-rww"
+        feature = "hil-calib-rww",
+        feature = "hil-enc-align"
     )))]
     #[task(priority = 5, local = [can])]
     async fn can(cx: can::Context) {
@@ -1791,9 +1856,25 @@ mod app {
                 }
                 state.enc_prev_theta = Some(theta_mech);
                 state.enc_prev_t_us = sample_us;
-                let mech = wrap_tau(theta_mech - ENC_MECH_ZERO_RAD);
-                state.enc_theta_e_rad = wrap_tau(mech * config_motor::POLE_PAIRS as f32);
-                state.enc_omega_e_rad_s = state.enc_omega_mech * config_motor::POLE_PAIRS as f32;
+                #[cfg(feature = "hil-enc-align")]
+                {
+                    state.enc_theta_e_rad = wrap_tau(theta_mech);
+                    state.enc_omega_e_rad_s = state.enc_omega_mech;
+                }
+                #[cfg(not(feature = "hil-enc-align"))]
+                {
+                    state.enc_theta_e_rad = electrical_angle(
+                        theta_mech,
+                        state.enc_mech_zero_rad,
+                        state.enc_dir,
+                        config_motor::POLE_PAIRS,
+                    );
+                    state.enc_omega_e_rad_s = electrical_omega(
+                        state.enc_omega_mech,
+                        state.enc_dir,
+                        config_motor::POLE_PAIRS,
+                    );
+                }
             }
             if latched_now {
                 state.enc_armed = false;
@@ -1838,18 +1919,26 @@ mod app {
 
     #[task(priority = 1, local = [calib_store])]
     async fn monitor(cx: monitor::Context) {
-        #[cfg(feature = "hil-open-loop")]
-        for sec in 1..=3u32 {
+        #[cfg(feature = "hil-enc-align")]
+        {
+            hil::run_align(cx.local.calib_store).await;
+            diagnostics::report(ISR_BUDGET_CYCLES);
+        }
+        #[cfg(not(feature = "hil-enc-align"))]
+        {
+            #[cfg(feature = "hil-open-loop")]
+            for sec in 1..=3u32 {
+                Mono::delay(1_000.millis()).await;
+                hil::report_open_loop(sec);
+            }
+            #[cfg(not(feature = "hil-open-loop"))]
             Mono::delay(1_000.millis()).await;
-            hil::report_open_loop(sec);
+            #[cfg(feature = "hil-calib-rww")]
+            calibration::request_persist();
+            if let Some(outcome) = calibration::service_persist_request(cx.local.calib_store) {
+                diagnostics::log_persist(&outcome);
+            }
+            diagnostics::report(ISR_BUDGET_CYCLES);
         }
-        #[cfg(not(feature = "hil-open-loop"))]
-        Mono::delay(1_000.millis()).await;
-        #[cfg(feature = "hil-calib-rww")]
-        calibration::request_persist();
-        if let Some(outcome) = calibration::service_persist_request(cx.local.calib_store) {
-            diagnostics::log_persist(&outcome);
-        }
-        diagnostics::report(ISR_BUDGET_CYCLES);
     }
 }
