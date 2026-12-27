@@ -1,7 +1,7 @@
 {
   "voltage": 14.0,
   "current": 0.5,
-  "elf": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw\\software\\firmware\\target\\thumbv7em-none-eabihf\\release\\main",
+  "elf": "D:\\AI\\ocra\\hil-evidence\\c2208-sim2real-recapture-20261227\\g2_sat_s2_planA_aw.elf",
   "pre_off": {
     "status": "ok",
     "action": "output",
@@ -30,18 +30,18 @@
     },
     "context": {
       "provider": "ka3005p",
-      "workspace": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw",
+      "workspace": "D:\\AI\\ocra\\mit-motor\\c2208-can-sim2real-hil",
       "parameter_sources": {
         "port": "cli",
-        "baud": "config:baud",
+        "baud": "state:baud",
         "operation_mode": "default"
       },
       "config_path": "C:\\Users\\33696\\.agents\\skills\\ka3005p\\config.json"
     },
     "timing": {
-      "started_at": "2026-12-20T19:57:35+08:00",
-      "finished_at": "2026-12-20T19:57:37+08:00",
-      "elapsed_ms": 1128
+      "started_at": "2026-12-27T19:07:43+08:00",
+      "finished_at": "2026-12-27T19:07:45+08:00",
+      "elapsed_ms": 1132
     }
   },
   "set": {
@@ -76,24 +76,24 @@
     },
     "context": {
       "provider": "ka3005p",
-      "workspace": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw",
+      "workspace": "D:\\AI\\ocra\\mit-motor\\c2208-can-sim2real-hil",
       "parameter_sources": {
         "port": "cli",
-        "baud": "config:baud",
+        "baud": "state:baud",
         "operation_mode": "default"
       },
       "config_path": "C:\\Users\\33696\\.agents\\skills\\ka3005p\\config.json"
     },
     "timing": {
-      "started_at": "2026-12-20T19:57:37+08:00",
-      "finished_at": "2026-12-20T19:57:38+08:00",
-      "elapsed_ms": 1172
+      "started_at": "2026-12-27T19:07:45+08:00",
+      "finished_at": "2026-12-27T19:07:46+08:00",
+      "elapsed_ms": 1196
     }
   },
   "on": {
     "status": "ok",
     "action": "output",
-    "summary": "\u8f93\u51fa ON\uff08CV\uff09\uff0c\u5b9e\u6d4b 14.0 V / 0.015 A",
+    "summary": "\u8f93\u51fa ON\uff08CV\uff09\uff0c\u5b9e\u6d4b 14.0 V / 0.041 A",
     "details": {
       "commands": [
         "OUT1",
@@ -108,42 +108,42 @@
         "mode": "CV",
         "protection_enabled": true,
         "vout": 14.0,
-        "iout": 0.015
+        "iout": 0.041
       },
       "raw_after": {
         "idn": "KORAD KA3005P V5.9 SN:02738219",
         "vset": "14.00",
         "iset": "0.500",
         "vout": "14.00",
-        "iout": "0.015"
+        "iout": "0.041"
       }
     },
     "context": {
       "provider": "ka3005p",
-      "workspace": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw",
+      "workspace": "D:\\AI\\ocra\\mit-motor\\c2208-can-sim2real-hil",
       "parameter_sources": {
         "port": "cli",
-        "baud": "config:baud",
+        "baud": "state:baud",
         "operation_mode": "default"
       },
       "config_path": "C:\\Users\\33696\\.agents\\skills\\ka3005p\\config.json"
     },
     "timing": {
-      "started_at": "2026-12-20T19:57:38+08:00",
-      "finished_at": "2026-12-20T19:57:39+08:00",
-      "elapsed_ms": 1224
+      "started_at": "2026-12-27T19:07:46+08:00",
+      "finished_at": "2026-12-27T19:07:48+08:00",
+      "elapsed_ms": 1230
     }
   },
   "status_on": {
     "status": "ok",
     "action": "status",
-    "summary": "KORAD KA3005P V5.9 SN:02738219 @ COM13\uff1a\u8f93\u51fa ON\uff0cCV\uff0c\u5b9e\u6d4b 14.0 V / 0.015 A\uff0c\u8bbe\u5b9a 14.0 V / 0.5 A",
+    "summary": "KORAD KA3005P V5.9 SN:02738219 @ COM13\uff1a\u8f93\u51fa ON\uff0cCV\uff0c\u5b9e\u6d4b 14.0 V / 0.024 A\uff0c\u8bbe\u5b9a 14.0 V / 0.5 A",
     "details": {
       "idn": "KORAD KA3005P V5.9 SN:02738219",
       "vset": 14.0,
       "iset": 0.5,
       "vout": 14.0,
-      "iout": 0.015,
+      "iout": 0.024,
       "output_on": true,
       "mode": "CV",
       "protection_enabled": true,
@@ -153,42 +153,42 @@
         "vset": "14.00",
         "iset": "0.500",
         "vout": "14.00",
-        "iout": "0.015"
+        "iout": "0.024"
       }
     },
     "context": {
       "provider": "ka3005p",
-      "workspace": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw",
+      "workspace": "D:\\AI\\ocra\\mit-motor\\c2208-can-sim2real-hil",
       "parameter_sources": {
         "port": "cli",
-        "baud": "config:baud",
+        "baud": "state:baud",
         "timeout": "default"
       },
       "config_path": "C:\\Users\\33696\\.agents\\skills\\ka3005p\\config.json"
     },
     "metrics": {
       "vout": 14.0,
-      "iout": 0.015
+      "iout": 0.024
     },
     "timing": {
-      "started_at": "2026-12-20T19:57:40+08:00",
-      "finished_at": "2026-12-20T19:57:41+08:00",
-      "elapsed_ms": 574
+      "started_at": "2026-12-27T19:07:48+08:00",
+      "finished_at": "2026-12-27T19:07:49+08:00",
+      "elapsed_ms": 569
     }
   },
   "probe_rc": 1,
   "saw_token": true,
-  "probe_stderr": "Finished in 2.24s",
+  "probe_stderr": "Finished in 2.80s",
   "status_post_run": {
     "status": "ok",
     "action": "status",
-    "summary": "KORAD KA3005P V5.9 SN:02738219 @ COM13\uff1a\u8f93\u51fa ON\uff0cCV\uff0c\u5b9e\u6d4b 14.0 V / 0.012 A\uff0c\u8bbe\u5b9a 14.0 V / 0.5 A",
+    "summary": "KORAD KA3005P V5.9 SN:02738219 @ COM13\uff1a\u8f93\u51fa ON\uff0cCV\uff0c\u5b9e\u6d4b 14.0 V / 0.026 A\uff0c\u8bbe\u5b9a 14.0 V / 0.5 A",
     "details": {
       "idn": "KORAD KA3005P V5.9 SN:02738219",
       "vset": 14.0,
       "iset": 0.5,
       "vout": 14.0,
-      "iout": 0.012,
+      "iout": 0.026,
       "output_on": true,
       "mode": "CV",
       "protection_enabled": true,
@@ -198,33 +198,33 @@
         "vset": "14.00",
         "iset": "0.500",
         "vout": "14.00",
-        "iout": "0.012"
+        "iout": "0.026"
       }
     },
     "context": {
       "provider": "ka3005p",
-      "workspace": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw",
+      "workspace": "D:\\AI\\ocra\\mit-motor\\c2208-can-sim2real-hil",
       "parameter_sources": {
         "port": "cli",
-        "baud": "config:baud",
+        "baud": "state:baud",
         "timeout": "default"
       },
       "config_path": "C:\\Users\\33696\\.agents\\skills\\ka3005p\\config.json"
     },
     "metrics": {
       "vout": 14.0,
-      "iout": 0.012
+      "iout": 0.026
     },
     "timing": {
-      "started_at": "2026-12-20T19:57:45+08:00",
-      "finished_at": "2026-12-20T19:57:46+08:00",
-      "elapsed_ms": 562
+      "started_at": "2026-12-27T19:07:54+08:00",
+      "finished_at": "2026-12-27T19:07:55+08:00",
+      "elapsed_ms": 566
     }
   },
   "dump_rc": 0,
   "dump_bytes": 12320,
   "export_rc": 0,
-  "export_stdout": "layout=header-first head=960 total=960 frozen=2 fault=0 frames=960 tick=[65..1024] gaps=0\nwrote D:\\AI\\ocra\\mit-motor\\sim2real-current-aw\\simulation\\matlab_current_loop\\real_data\\g2_sat_s2_planA_aw.csv (960 rows)",
+  "export_stdout": "layout=header-first head=960 total=960 frozen=2 fault=0 frames=960 tick=[65..1024] gaps=0\nwrote D:\\AI\\ocra\\hil-evidence\\c2208-sim2real-recapture-20261227\\staging\\g2_sat_s2_planA_aw.csv (960 rows)",
   "export_stderr": "",
   "vd_addr": "0x20000160",
   "vd_rc": 0,
@@ -258,18 +258,18 @@
       },
       "context": {
         "provider": "ka3005p",
-        "workspace": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw",
+        "workspace": "D:\\AI\\ocra\\mit-motor\\c2208-can-sim2real-hil",
         "parameter_sources": {
           "port": "cli",
-          "baud": "config:baud",
+          "baud": "state:baud",
           "operation_mode": "default"
         },
         "config_path": "C:\\Users\\33696\\.agents\\skills\\ka3005p\\config.json"
       },
       "timing": {
-        "started_at": "2026-12-20T19:57:48+08:00",
-        "finished_at": "2026-12-20T19:57:49+08:00",
-        "elapsed_ms": 1133
+        "started_at": "2026-12-27T19:07:58+08:00",
+        "finished_at": "2026-12-27T19:07:59+08:00",
+        "elapsed_ms": 1126
       }
     },
     "status": {
@@ -296,10 +296,10 @@
       },
       "context": {
         "provider": "ka3005p",
-        "workspace": "D:\\AI\\ocra\\mit-motor\\sim2real-current-aw",
+        "workspace": "D:\\AI\\ocra\\mit-motor\\c2208-can-sim2real-hil",
         "parameter_sources": {
           "port": "cli",
-          "baud": "config:baud",
+          "baud": "state:baud",
           "timeout": "default"
         },
         "config_path": "C:\\Users\\33696\\.agents\\skills\\ka3005p\\config.json"
@@ -309,9 +309,9 @@
         "iout": 0.0
       },
       "timing": {
-        "started_at": "2026-12-20T19:57:49+08:00",
-        "finished_at": "2026-12-20T19:57:50+08:00",
-        "elapsed_ms": 574
+        "started_at": "2026-12-27T19:07:59+08:00",
+        "finished_at": "2026-12-27T19:08:00+08:00",
+        "elapsed_ms": 575
       }
     }
   }

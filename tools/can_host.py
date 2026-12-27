@@ -51,6 +51,15 @@ def pack_cmd(mode: int, flags: int = 0, seq: int = 0, aux: int = 0,
                        seq & 0xFF, aux & 0xFF, id_ma, iq_ma)
 
 
+def pack_run_enter(seq: int = 0) -> bytes:
+    """纯 SetMode(Run)：固件仅在 flags=0 且 id=iq=0 时解码为模式切换。"""
+    return pack_cmd(3, 0, seq)
+
+
+def needs_run_enter(args: argparse.Namespace) -> bool:
+    return args.command == "step" or (args.command == "cmd" and args.action == "run")
+
+
 @dataclass(frozen=True)
 class Fb:
     theta_e_rad: float
@@ -112,7 +121,8 @@ def safe_stop(bus, node: int) -> None:
         time.sleep(0.01)
 
 
-def stream(args: argparse.Namespace, target_fn, duration_s: float | None) -> None:
+def stream(args: argparse.Namespace, target_fn, duration_s: float | None,
+           run_enter: bool = False) -> None:
     if can is None:
         raise SystemExit("缺少 python-can：请用 `uv run tools/can_host.py ...` 或 pip install python-can")
     try:
@@ -130,6 +140,10 @@ def stream(args: argparse.Namespace, target_fn, duration_s: float | None) -> Non
     print(f"{'t_s':>8} {'mode':<9} {'fault':<13} {'vbus_V':>7} {'isr_cyc':>7} "
           f"{'iq_A':>7} {'theta_e':>8} {'vel_rad_s':>9}", flush=True)
     try:
+        if run_enter and not args.passive:
+            bus.send(can.Message(arbitration_id=CAN_ID_CMD_BASE | args.node,
+                                 is_extended_id=False, data=pack_run_enter(seq)))
+            seq = (seq + 1) & 0xFF
         while duration_s is None or time.monotonic() - start < duration_s:
             now = time.monotonic()
             if now >= next_tx:
@@ -190,7 +204,7 @@ def run(args: argparse.Namespace) -> None:
             target = lambda _t: (2, 0, 0, 0)  # noqa: E731
         else:
             target = lambda _t: (3, CMD_FLAG_ENABLE, args.id_ma, args.iq_ma)  # noqa: E731
-    stream(args, target, duration)
+    stream(args, target, duration, run_enter=needs_run_enter(args))
 
 
 def self_test() -> int:
@@ -203,6 +217,19 @@ def self_test() -> int:
         checks += 1
 
     check(pack_cmd(1) == bytes([0x21, 0, 0, 0, 0, 0, 0, 0]), "Standby 帧 = 21 00 ...")
+    check(pack_run_enter(0) == bytes([0x23, 0, 0, 0, 0, 0, 0, 0]),
+          "纯 SetMode(Run) 帧 = 23 00 ...")
+    target_frame = pack_cmd(3, CMD_FLAG_ENABLE, 1, 0, 0, 0)
+    check(target_frame == bytes([0x23, 0x01, 0x01, 0, 0, 0, 0, 0]),
+          "SetTarget(0,0) 帧紧随 SetMode(Run) 之后")
+    for argv in (["cmd", "run"], ["step", "--iq-ma", "0"]):
+        parsed = build_parser().parse_args(argv)
+        check(needs_run_enter(parsed), f"{argv} 需要先发 SetMode(Run)")
+    check(not needs_run_enter(build_parser().parse_args(["cmd", "standby"])),
+          "cmd standby 不发 SetMode(Run) 前导帧")
+    for argv in (["monitor"], ["cmd", "run"], ["step", "--iq-ma", "0"]):
+        parsed = build_parser().parse_args(argv)
+        check(parsed.rate_hz == 100.0, f"{argv} 默认 --rate-hz=100")
     check(pack_cmd(3, CMD_FLAG_ENABLE, 7, 0, 0, 1500)
           == bytes([0x23, 0x01, 0x07, 0, 0, 0, 0xDC, 0x05]), "Run 帧字节序 <BBBBhh")
     ver_mode, flags, seq, _, id_ma, iq_ma = struct.unpack("<BBBBhh", pack_cmd(3, 1, 7, 0, -100, 250))
@@ -244,7 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     mon = sub.add_parser("monitor", help="Standby 心跳 + 合并解码反馈")
-    mon.add_argument("--rate-hz", type=float, default=50.0)
+    mon.add_argument("--rate-hz", type=float, default=100.0)
     mon.add_argument("--duration", type=float, default=None)
     mon.add_argument("--csv")
     mon.add_argument("--passive", action="store_true", help="纯只读，不发任何帧")
@@ -253,7 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
     act.add_argument("action", choices=["standby", "clear-fault", "calibrate", "run"])
     act.add_argument("--id-ma", type=int, default=0)
     act.add_argument("--iq-ma", type=int, default=0)
-    act.add_argument("--rate-hz", type=float, default=50.0)
+    act.add_argument("--rate-hz", type=float, default=100.0)
     act.add_argument("--duration", type=float, default=1.0)
     act.add_argument("--csv")
     act.add_argument("--confirm-run", action="store_true")
