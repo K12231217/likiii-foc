@@ -1,15 +1,15 @@
 {
-  "git_head": "784118f7b40f30cd29ee16caa116ab3468974ea7",
+  "git_head": "c0ba029e8ee5d73db6e0e2ac7c6abe79656d2f31",
   "mode": "safe-off",
-  "elf_sha256": "17ad5df50a5b27ff",
+  "elf_sha256": "7622e943b71d71be",
   "pass": true,
-  "timestamp_utc": 1798365529,
+  "timestamp_utc": 1798380328,
   "max_cycles_cap": null,
   "zero_vector_ccr": [0, 0, 0],
   "zero_chk": null,
   "dwt": {
-  "isr_last": 1179,
-  "isr_max": 1530,
+  "isr_last": 1163,
+  "isr_max": 1708,
   "isr_overruns": 0,
   "isr_budget": 4250,
   "isr_count": 20011,
@@ -18,5 +18,5 @@
   "calib_steps": 20001,
   "calib_dropped": 0
 },
-  "log": "D:/AI/ocra/mit-motor/fix-syscfg-cfgr2-offset/.scratch/hil/bench.log"
+  "log": "D:/AI/ocra/mit-motor/enc-zero-design/.scratch/hil/bench.log"
 }
