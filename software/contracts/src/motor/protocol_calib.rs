@@ -3,9 +3,10 @@
 use crate::motor::config_hw::{CALIB_SLOT_BYTES, FLASH_PAGE_BYTES};
 
 pub const CALIB_MAGIC: u32 = 0x4341_4C42;
-pub const CALIB_VERSION: u16 = 2;
+pub const CALIB_VERSION: u16 = 3;
 pub const CALIB_RECORD_BYTES: usize = 64;
 pub const CALIB_CRC_BYTES: usize = 60;
+pub const ENC_POLE_PAIRS: u8 = 14;
 
 pub const OFFSET_MID_CODE: i16 = 2_048;
 pub const OFFSET_WINDOW_SAMPLES: usize = 128;
@@ -21,11 +22,22 @@ const _: () = assert!(CALIB_RECORD_BYTES.is_multiple_of(8));
 const _: () = assert!(CALIB_CRC_BYTES + 4 == CALIB_RECORD_BYTES);
 const _: () = assert!(FLASH_PAGE_BYTES >= CALIB_RECORD_BYTES as u32);
 
+/// 编码器对齐字段的唯一位级校验：零位有限、非负零、在 `[0, TAU)`，方向 ±1、极对数 14。
+pub fn is_valid_enc_align(zero_bits: u32, dir: i8, pole_pairs: u8) -> bool {
+    let zero = f32::from_bits(zero_bits);
+    zero.is_finite()
+        && !zero.is_sign_negative()
+        && (0.0..core::f32::consts::TAU).contains(&zero)
+        && matches!(dir, -1 | 1)
+        && pole_pairs == ENC_POLE_PAIRS
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalibError {
     Magic,
     Version,
     Crc,
+    EncAlign,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +71,9 @@ pub struct CalibRecord {
     pub offset_safe_off_lsb: [i16; 3],
     pub gain_q14: [u16; 2],
     pub ovp_mv: u16,
+    pub enc_mech_zero_bits: u32,
+    pub enc_dir: i8,
+    pub enc_pole_pairs: u8,
 }
 
 impl CalibRecord {
@@ -80,6 +95,9 @@ impl CalibRecord {
             put(&mut out, 36 + 2 * i, &v.to_le_bytes());
         }
         put(&mut out, 40, &self.ovp_mv.to_le_bytes());
+        put(&mut out, 42, &self.enc_mech_zero_bits.to_le_bytes());
+        put(&mut out, 46, &[self.enc_dir as u8]);
+        put(&mut out, 47, &[self.enc_pole_pairs]);
         let crc = crc32_ieee(&out[..CALIB_CRC_BYTES]).to_le_bytes();
         put(&mut out, CALIB_CRC_BYTES, &crc);
         out
@@ -95,14 +113,32 @@ impl CalibRecord {
         if get_u32(raw, CALIB_CRC_BYTES) != crc32_ieee(&raw[..CALIB_CRC_BYTES]) {
             return Err(CalibError::Crc);
         }
-        Ok(Self {
+        let record = Self {
             seq: get_u32(raw, 8),
             board_uid: [12, 16, 20].map(|o| get_u32(raw, o)),
             offset_enable_lsb: [24, 26, 28].map(|o| get_u16(raw, o) as i16),
             offset_safe_off_lsb: [30, 32, 34].map(|o| get_u16(raw, o) as i16),
             gain_q14: [get_u16(raw, 36), get_u16(raw, 38)],
             ovp_mv: get_u16(raw, 40),
-        })
+            enc_mech_zero_bits: get_u32(raw, 42),
+            enc_dir: get_u8(raw, 46) as i8,
+            enc_pole_pairs: get_u8(raw, 47),
+        };
+        if !is_valid_enc_align(
+            record.enc_mech_zero_bits,
+            record.enc_dir,
+            record.enc_pole_pairs,
+        ) || !enc_reserved_is_zero(raw)
+        {
+            return Err(CalibError::EncAlign);
+        }
+        Ok(record)
+    }
+
+    /// 通过校验的 `(enc_mech_zero_rad, enc_dir)`；极对数/方向/零位任一非法返回 `None`。
+    pub fn enc_align(&self) -> Option<(f32, i8)> {
+        is_valid_enc_align(self.enc_mech_zero_bits, self.enc_dir, self.enc_pole_pairs)
+            .then_some((f32::from_bits(self.enc_mech_zero_bits), self.enc_dir))
     }
 
     pub fn offset_enable_code(&self) -> [f32; 3] {
@@ -324,10 +360,24 @@ fn get_u32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b)
 }
 
+fn get_u8(bytes: &[u8], at: usize) -> u8 {
+    bytes.get(at).copied().unwrap_or(0)
+}
+
+fn enc_reserved_is_zero(bytes: &[u8; CALIB_RECORD_BYTES]) -> bool {
+    bytes
+        .get(48..CALIB_CRC_BYTES)
+        .is_some_and(|reserved| reserved.iter().all(|byte| *byte == 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::PropRng;
+    fn zero_bits(rng: &mut PropRng) -> u32 {
+        let counts = rng.u16() % 16_384;
+        (counts as f32 * (core::f32::consts::TAU / 16_384.0)).to_bits()
+    }
     fn record(rng: &mut PropRng) -> CalibRecord {
         CalibRecord {
             seq: rng.u32(),
@@ -336,6 +386,9 @@ mod tests {
             offset_safe_off_lsb: [rng.i16(), rng.i16(), rng.i16()],
             gain_q14: [rng.u16(), rng.u16()],
             ovp_mv: rng.u16(),
+            enc_mech_zero_bits: zero_bits(rng),
+            enc_dir: if rng.next_u64() & 1 == 0 { 1 } else { -1 },
+            enc_pole_pairs: ENC_POLE_PAIRS,
         }
     }
     fn sample(seq: u32) -> CalibRecord {
@@ -346,7 +399,17 @@ mod tests {
             offset_safe_off_lsb: [-5, 0, 1],
             gain_q14: [16_384, 16_000],
             ovp_mv: 27_000,
+            enc_mech_zero_bits: (core::f32::consts::TAU - 0.000_1).to_bits(),
+            enc_dir: -1,
+            enc_pole_pairs: ENC_POLE_PAIRS,
         }
+    }
+    fn reseal(raw: &mut [u8; CALIB_RECORD_BYTES]) {
+        let crc = crc32_ieee(&raw[..CALIB_CRC_BYTES]);
+        put(raw, CALIB_CRC_BYTES, &crc.to_le_bytes());
+    }
+    fn field_raw(rec: &CalibRecord) -> [u8; CALIB_RECORD_BYTES] {
+        rec.encode()
     }
     fn input(code: [u16; 3]) -> OffsetInput {
         OffsetInput {
@@ -383,13 +446,93 @@ mod tests {
         assert_eq!(CalibRecord::decode(&bad), Err(CalibError::Crc));
     }
     #[test]
-    fn version1_record_is_rejected_as_missing() {
-        let mut raw = [0u8; CALIB_RECORD_BYTES];
-        put(&mut raw, 0, &CALIB_MAGIC.to_le_bytes());
-        put(&mut raw, 4, &1u16.to_le_bytes());
-        let crc = crc32_ieee(&raw[..CALIB_CRC_BYTES]);
-        put(&mut raw, CALIB_CRC_BYTES, &crc.to_le_bytes());
-        assert_eq!(CalibRecord::decode(&raw), Err(CalibError::Version));
+    fn version1_and_version2_records_are_rejected() {
+        for version in [1u16, 2] {
+            let mut raw = [0u8; CALIB_RECORD_BYTES];
+            put(&mut raw, 0, &CALIB_MAGIC.to_le_bytes());
+            put(&mut raw, 4, &version.to_le_bytes());
+            reseal(&mut raw);
+            assert_eq!(CalibRecord::decode(&raw), Err(CalibError::Version));
+        }
+    }
+    #[test]
+    fn enc_align_fields_are_exact_and_validated() {
+        let rec = sample(7);
+        let raw = rec.encode();
+        assert_eq!(
+            raw.get(42..46),
+            Some(rec.enc_mech_zero_bits.to_le_bytes().as_slice())
+        );
+        assert_eq!(raw.get(46), Some(&0xFF));
+        assert_eq!(raw.get(47), Some(&ENC_POLE_PAIRS));
+        assert!(raw.get(48..60).is_some_and(|r| r.iter().all(|b| *b == 0)));
+        assert_eq!(CalibRecord::decode(&raw), Ok(rec));
+        let Some((zero, dir)) = rec.enc_align() else {
+            panic!("valid alignment");
+        };
+        assert_eq!(zero.to_bits(), rec.enc_mech_zero_bits);
+        assert_eq!(dir, -1);
+
+        let bad_dirs = [0i8, 2, -2, i8::MIN, i8::MAX];
+        for dir in bad_dirs {
+            let bad = CalibRecord {
+                enc_dir: dir,
+                ..rec
+            };
+            let raw = field_raw(&bad);
+            assert_eq!(CalibRecord::decode(&raw), Err(CalibError::EncAlign));
+        }
+        let bad_zeros = [
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -0.000_001,
+            core::f32::consts::TAU,
+            core::f32::consts::TAU + 0.001,
+            1.0e30,
+            f32::from_bits(0x8000_0000),
+        ];
+        for zero in bad_zeros {
+            let bad = CalibRecord {
+                enc_mech_zero_bits: zero.to_bits(),
+                ..rec
+            };
+            let raw = field_raw(&bad);
+            assert_eq!(CalibRecord::decode(&raw), Err(CalibError::EncAlign));
+        }
+        for pp in [0u8, 1, 13, 15, 28, 255] {
+            let bad = CalibRecord {
+                enc_pole_pairs: pp,
+                ..rec
+            };
+            let raw = field_raw(&bad);
+            assert_eq!(CalibRecord::decode(&raw), Err(CalibError::EncAlign));
+        }
+        for at in 48..60 {
+            let mut raw = raw;
+            if let Some(cell) = raw.get_mut(at) {
+                *cell = 1;
+            }
+            reseal(&mut raw);
+            assert_eq!(CalibRecord::decode(&raw), Err(CalibError::EncAlign));
+        }
+        for (bits, ok) in [
+            (0x0000_0000u32, true),
+            (0x8000_0000u32, false),
+            ((core::f32::consts::TAU - 1.0e-5).to_bits(), true),
+            (core::f32::consts::TAU.to_bits(), false),
+        ] {
+            let r = CalibRecord {
+                enc_mech_zero_bits: bits,
+                ..rec
+            };
+            assert_eq!(CalibRecord::decode(&r.encode()).is_ok(), ok);
+        }
+        assert!(is_valid_enc_align(0.0f32.to_bits(), 1, ENC_POLE_PAIRS));
+        assert!(!is_valid_enc_align(0x8000_0000, 1, ENC_POLE_PAIRS));
+        let mut raw = rec.encode();
+        raw[60] ^= 1;
+        assert_eq!(CalibRecord::decode(&raw), Err(CalibError::Crc));
     }
     #[test]
     fn window_returns_median_and_rejects_bad_samples() {

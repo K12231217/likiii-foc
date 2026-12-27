@@ -474,7 +474,9 @@ mod bank2 {
     };
     use algorithms::{TlsGainGate, TlsGateStatus, TlsSampleInput, WK4310H};
     use contracts::motor::{
-        config_hw as hw, protocol_calib::CalibRecord, protocol_safety::ActiveCalibration,
+        config_hw as hw,
+        protocol_calib::{CalibRecord, ENC_POLE_PAIRS},
+        protocol_safety::ActiveCalibration,
     };
     use foc_fast_core::{motor::chain_sense::currents, FastLoop, SenseParams};
     use motor_safety::{CalibrationBank, SafetyInterlock};
@@ -487,6 +489,8 @@ mod bank2 {
         offset_safe_off_lsb: [6, -7, 8],
         gain_q14: [16896, 16256],
         ovp_mv: 27000,
+        enc_mech_zero_bits: 1.25_f32.to_bits(),
+        enc_dir: -1,
     };
 
     fn seal(raw: &mut Slot) {
@@ -500,9 +504,9 @@ mod bank2 {
         raw[60..].copy_from_slice(&(!crc).to_le_bytes());
     }
 
-    fn v2(seq: u32, payload: FrozenCalib) -> Slot {
+    fn v3(seq: u32, payload: FrozenCalib) -> Slot {
         let mut raw = [0; 64];
-        raw[..6].copy_from_slice(&[0x42, 0x4c, 0x41, 0x43, 2, 0]);
+        raw[..6].copy_from_slice(&[0x42, 0x4c, 0x41, 0x43, 3, 0]);
         raw[8..12].copy_from_slice(&seq.to_le_bytes());
         raw[12..24].copy_from_slice(&UID);
         for (i, value) in payload.offset_enable_lsb.into_iter().enumerate() {
@@ -514,6 +518,9 @@ mod bank2 {
         raw[36..38].copy_from_slice(&payload.gain_q14[0].to_le_bytes());
         raw[38..40].copy_from_slice(&payload.gain_q14[1].to_le_bytes());
         raw[40..42].copy_from_slice(&payload.ovp_mv.to_le_bytes());
+        raw[42..46].copy_from_slice(&payload.enc_mech_zero_bits.to_le_bytes());
+        raw[46] = payload.enc_dir as u8;
+        raw[47] = ENC_POLE_PAIRS;
         seal(&mut raw);
         raw
     }
@@ -526,6 +533,9 @@ mod bank2 {
             offset_safe_off_lsb: payload.offset_safe_off_lsb,
             gain_q14: payload.gain_q14,
             ovp_mv: payload.ovp_mv,
+            enc_mech_zero_bits: payload.enc_mech_zero_bits,
+            enc_dir: payload.enc_dir,
+            enc_pole_pairs: ENC_POLE_PAIRS,
         }
     }
 
@@ -537,8 +547,8 @@ mod bank2 {
             Err(BootSlotFault::Missing)
         );
         assert_eq!(BootSlotFault::Missing.as_u8(), 1);
-        let a = v2(5, SAMPLE);
-        assert_eq!(&a[60..], &0x6ed0_a952u32.to_le_bytes());
+        let a = v3(5, SAMPLE);
+        assert_eq!(&a[60..], &0x65c6_aaa1u32.to_le_bytes());
         let other = FrozenCalib {
             ovp_mv: 27123,
             ..SAMPLE
@@ -549,7 +559,7 @@ mod bank2 {
             (6, B, expected(6, other)),
         ] {
             assert_eq!(
-                select_valid_boot_record(&a, &v2(seq, other), &UID),
+                select_valid_boot_record(&a, &v3(seq, other), &UID),
                 Some(BootRecord { slot, record })
             );
         }
@@ -557,7 +567,7 @@ mod bank2 {
 
     fn reject_newer(raw: Slot, fault: BootSlotFault) {
         assert_eq!(validate_boot_slot(&raw, &UID), Err(fault));
-        let good = v2(5, SAMPLE);
+        let good = v3(5, SAMPLE);
         for (a, b, slot) in [(good, raw, A), (raw, good, B)] {
             assert_eq!(
                 select_valid_boot_record(&a, &b, &UID),
@@ -576,21 +586,52 @@ mod bank2 {
             (4, 3, BootSlotFault::Version),
             (23, 1, BootSlotFault::Uid),
         ] {
-            let mut raw = v2(99, SAMPLE);
+            let mut raw = v3(99, SAMPLE);
             raw[index] ^= mask;
             seal(&mut raw);
             reject_newer(raw, fault);
         }
-        let mut raw = v2(99, SAMPLE);
+        let mut raw = v3(99, SAMPLE);
         raw[60] ^= 1;
         reject_newer(raw, BootSlotFault::Crc);
+    }
+
+    #[test]
+    fn invalid_enc_align_slots_never_win() {
+        let mut cases = Vec::new();
+        let mut dir_zero = v3(99, SAMPLE);
+        dir_zero[46] = 0;
+        cases.push(dir_zero);
+        let mut zero_nan = v3(99, SAMPLE);
+        zero_nan[42..46].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
+        cases.push(zero_nan);
+        let mut zero_tau = v3(99, SAMPLE);
+        zero_tau[42..46].copy_from_slice(&(std::f64::consts::TAU as f32).to_le_bytes());
+        cases.push(zero_tau);
+        let mut zero_neg = v3(99, SAMPLE);
+        zero_neg[42..46].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        cases.push(zero_neg);
+        let mut pp_wrong = v3(99, SAMPLE);
+        pp_wrong[47] = 13;
+        cases.push(pp_wrong);
+        let mut reserved = v3(99, SAMPLE);
+        reserved[48] = 1;
+        cases.push(reserved);
+        for mut raw in cases {
+            seal(&mut raw);
+            reject_newer(raw, BootSlotFault::EncAlign);
+        }
+        let mut legacy = v3(99, SAMPLE);
+        legacy[4] = 2;
+        seal(&mut legacy);
+        reject_newer(legacy, BootSlotFault::Version);
     }
 
     #[test]
     fn both_offsets_and_all_three_gains_are_bounded() {
         let mut store = CalibStore::new(None);
         let mut reject = |payload, fault| {
-            reject_newer(v2(99, payload), fault);
+            reject_newer(v3(99, payload), fault);
             assert_eq!(
                 store.request(&payload, &UID, false),
                 Err(CommitError::InvalidRecord)
@@ -606,7 +647,7 @@ mod bank2 {
                         p.offset_safe_off_lsb[i - 3] = sign * delta;
                     }
                     if delta == 512 {
-                        assert_eq!(validate_boot_slot(&v2(99, p), &UID), Ok(expected(99, p)));
+                        assert_eq!(validate_boot_slot(&v3(99, p), &UID), Ok(expected(99, p)));
                     } else {
                         reject(p, BootSlotFault::Offset);
                     }
@@ -628,7 +669,7 @@ mod bank2 {
 
     #[test]
     fn sequence_cannot_wrap() {
-        let active = select_valid_boot_record(&ERASED, &v2(u32::MAX, SAMPLE), &UID);
+        let active = select_valid_boot_record(&ERASED, &v3(u32::MAX, SAMPLE), &UID);
         let mut store = CalibStore::new(active);
         let changed = FrozenCalib {
             ovp_mv: 27123,
@@ -664,7 +705,7 @@ mod bank2 {
                     };
                     assert_eq!(
                         (plan.slot, plan.seq, plan.raw),
-                        (slot, seq, v2(seq, payload))
+                        (slot, seq, v3(seq, payload))
                     );
                     assert_eq!(store.request(&SAMPLE, &UID, false), Err(CommitError::Busy));
                     flash[index] = ERASED;
@@ -696,8 +737,8 @@ mod bank2 {
         };
         for (index, slot) in [(0, A), (1, B)] {
             for len in [0, 32, 64] {
-                let mut flash = [v2(4, changed); 2];
-                flash[1 - index] = v2(5, SAMPLE);
+                let mut flash = [v3(4, changed); 2];
+                flash[1 - index] = v3(5, SAMPLE);
                 let old = select_valid_boot_record(&flash[0], &flash[1], &UID);
                 let mut store = CalibStore::new(old);
                 let CommitAction::Write(plan) = store.request(&changed, &UID, false).unwrap()
@@ -705,7 +746,7 @@ mod bank2 {
                     panic!("missing write")
                 };
                 assert_eq!(plan.slot, slot);
-                assert_eq!(plan.raw, v2(6, changed));
+                assert_eq!(plan.raw, v3(6, changed));
                 flash[index] = ERASED;
                 flash[index][..len].copy_from_slice(&plan.raw[..len]);
                 if len == 64 {
@@ -715,7 +756,7 @@ mod bank2 {
                 store.abort();
                 assert_eq!(store.confirm(&plan.raw), Err(CommitError::NoPending));
                 assert_eq!(store.active(), old);
-                assert_eq!(flash[1 - index], v2(5, SAMPLE));
+                assert_eq!(flash[1 - index], v3(5, SAMPLE));
                 assert_eq!(select_valid_boot_record(&flash[0], &flash[1], &UID), old);
             }
         }
@@ -724,10 +765,15 @@ mod bank2 {
     #[test]
     fn valid_but_different_readback_cannot_confirm() {
         let mut store = CalibStore::new(None);
-        let mut other = v2(1, SAMPLE);
-        other[42] = 1;
-        seal(&mut other);
-        assert_eq!(validate_boot_slot(&other, &UID), Ok(expected(1, SAMPLE)));
+        let other_payload = FrozenCalib {
+            ovp_mv: SAMPLE.ovp_mv + 1,
+            ..SAMPLE
+        };
+        let other = v3(1, other_payload);
+        assert_eq!(
+            validate_boot_slot(&other, &UID),
+            Ok(expected(1, other_payload))
+        );
         store.request(&SAMPLE, &UID, false).unwrap();
         assert_eq!(store.confirm(&other), Err(CommitError::Verify));
         assert_eq!(store.active(), None);
@@ -735,7 +781,7 @@ mod bank2 {
 
     #[test]
     fn fast_loop_loads_boot_and_observes_first_tls_promotion() {
-        let rec = select_valid_boot_record(&ERASED, &v2(99, SAMPLE), &UID)
+        let rec = select_valid_boot_record(&ERASED, &v3(99, SAMPLE), &UID)
             .unwrap()
             .record;
         let boot =
