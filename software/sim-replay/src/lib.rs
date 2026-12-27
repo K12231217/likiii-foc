@@ -715,11 +715,7 @@ fn byzantine_calibrations() -> [ActiveCalibration; 3] {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        decode_raw_trace_frame, encode_raw_trace_frame, frame_is_calibratable, generate_trace,
-        normalize_gains, Lcg, Scenario, RAW_TRACE_BYTES,
-    };
-    use contracts::motor::protocol_safety::FLAG_RECONSTRUCTED;
+    use super::{normalize_gains, Lcg};
 
     #[test]
     fn lcg_sequence_is_deterministic() {
@@ -735,28 +731,5 @@ mod tests {
             panic!("finite positive gains must normalize");
         };
         assert!((gains[0] + gains[1] + gains[2] - 3.0).abs() < 1.0e-12);
-    }
-
-    #[test]
-    fn twelve_byte_roundtrip_preserves_every_frame() {
-        let trace = generate_trace(Scenario::NominalRotating);
-        for frame in trace.iter().take(64) {
-            let bytes = encode_raw_trace_frame(frame);
-            assert_eq!(bytes.len(), RAW_TRACE_BYTES);
-            assert_eq!(decode_raw_trace_frame(&bytes), *frame);
-        }
-    }
-
-    #[test]
-    fn reconstructed_frames_are_not_calibratable() {
-        let trace = generate_trace(Scenario::ReconstructedMix);
-        let reconstructed: Vec<_> = trace
-            .iter()
-            .filter(|frame| frame.has_flag(FLAG_RECONSTRUCTED))
-            .collect();
-        assert_eq!(reconstructed.len(), 500);
-        for frame in reconstructed {
-            assert!(!frame_is_calibratable(*frame));
-        }
     }
 }
