@@ -1,0 +1,44 @@
+docs/wk4310h-bringup.md
+  h_e11b342b44f5f6 1-94
+software/algorithms/src/motor/config_motor.rs
+  h_e11b342b44f5f6 10
+software/algorithms/src/motor/service_encoder.rs
+  h_e11b342b44f5f6 1,7-9
+software/algorithms/src/motor/service_encoder/align.rs
+  h_e11b342b44f5f6 1-289
+software/algorithms/src/motor/service_gate.rs
+  h_e11b342b44f5f6 14-16,360,372,402-406,427,429-431,477-478,554,565-566,588-590
+software/contracts/src/motor/protocol_calib.rs
+  h_e11b342b44f5f6 6,9,30,64-66,88-90,106,113-136,358-367,372-375,384-386,397-399,402-408,444-527
+software/firmware/Cargo.toml
+  h_e11b342b44f5f6 49-51
+software/firmware/src/bin/calibration/mod.rs
+  h_e11b342b44f5f6 28,237-239,267-274,287,289-290,307,318,327-328,339-340,344-352,358-359,365-366,385,401,424-446
+software/firmware/src/bin/diagnostics/mod.rs
+  h_e11b342b44f5f6 82-83,96-97,120
+software/firmware/src/bin/hil/mod.rs
+  h_e11b342b44f5f6 8-9,116-393
+software/firmware/src/bin/ipc/mod.rs
+  h_e11b342b44f5f6 10,108,118-142,148,253-254,481-482
+software/firmware/src/bin/main.rs
+  h_e11b342b44f5f6 8-11,13-15,25,45,61-73,82-83,95,120,187,197,268-269,498,507-508,514-515,521-522,555,570-573,599-600,628-629,698-699,711-712,759-760,782,879,891,956-957,982-983,1086-1090,1215-1219,1257-1258,1267-1268,1283-1284,1304,1313-1314,1325-1326,1332-1333,1377-1380,1415-1416,1422,1436-1437,1459,1488-1500,1502-1526,1537-1538,1586,1590,1652-1653,1659-1660,1677-1678,1728-1729,1859-1877,1922-1925,1927-1941
+software/foc-fast-core/src/motor/service_math.rs
+  h_e11b342b44f5f6 6-49,82-156
+software/sim-replay/src/closed_loop.rs
+  h_e11b342b44f5f6 19,187,217-219,250-252,294-305,830-867,1029,1137-1138,1223
+software/sim-replay/tests/closed_loop_sil.rs
+  h_e11b342b44f5f6 257-459
+software/sim-replay/tests/tests.rs
+  h_e11b342b44f5f6 477-479,492-493,507,509,521-523,536-538,550-551,562,570,589,594,599-626,631,647,669,705,737-738,746,756,765-773,781
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "76efc1c60f769dc71eb16ac5f5a7e0f06cae674e",
+  "prompts": {},
+  "humans": {
+    "h_e11b342b44f5f6": {
+      "author": "LQY <3369604906@qq.com>"
+    }
+  }
+}
