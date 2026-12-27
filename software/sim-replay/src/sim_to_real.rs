@@ -439,6 +439,8 @@ fn metrics_pair(
     if hw_frames.is_empty() {
         return Err("hardware trace is empty".to_string());
     }
+    validate_tick_continuity(hw_frames, "hardware (hw)")?;
+    validate_tick_continuity(sim_frames, "simulator (sim)")?;
     if hw_frames.len() != sim_frames.len() {
         return Err(format!(
             "frame count mismatch: hw={} sim={}",
@@ -450,6 +452,24 @@ fn metrics_pair(
         trace_metrics(hw_frames, fundamental_hz),
         trace_metrics(sim_frames, fundamental_hz),
     ))
+}
+
+fn validate_tick_continuity(frames: &[RawTraceFrame], segment: &str) -> Result<(), String> {
+    for (index, pair) in frames.windows(2).enumerate() {
+        let [previous, current] = pair else {
+            continue;
+        };
+        let expected = previous.tick.wrapping_add(1);
+        if current.tick != expected {
+            return Err(format!(
+                "{segment} trace is not contiguous between frame indices {index} and {}: tick {} -> {} (expected {expected})",
+                index + 1,
+                previous.tick,
+                current.tick
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn trace_metrics(frames: &[RawTraceFrame], fundamental_hz: f64) -> TraceMetrics {
