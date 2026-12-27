@@ -46,6 +46,9 @@ hil-open-loop = []
 # HIL-only: one controlled bank-2 write + readback from the @1 task with the
 # power bridge off; measures RWW impact on the 20 kHz ISR.
 hil-calib-rww = []
+# HIL-only: one-shot encoder electrical-zero/direction alignment at 0.25 A
+# d-axis current, one electrical cycle, then bank-2 write + readback.
+hil-enc-align = []
 
 [package]
 edition = "2021"

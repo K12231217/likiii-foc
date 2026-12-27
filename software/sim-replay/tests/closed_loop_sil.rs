@@ -254,6 +254,215 @@ fn excessive_thermal_drift_freezes_at_anchor_cap() {
     assert!(report.final_tracking_error_ppm > 3_000.0);
     assert_eq!(report.trip_count, 0);
 }
+fn wrap_diff(a: f64, b: f64) -> f64 {
+    let tau = std::f64::consts::TAU;
+    let mut diff = a - b;
+    if diff > std::f64::consts::PI {
+        diff -= tau;
+    } else if diff < -std::f64::consts::PI {
+        diff += tau;
+    }
+    diff
+}
+
+#[test]
+fn encoder_zero_near_tau_boundary_stays_continuous_and_stable() {
+    let mut config = tuned(120.0, 0.7);
+    config.ticks = 6_000;
+    config.record_waveform = true;
+    config.enc_mech_zero_rad = std::f64::consts::TAU - 0.05;
+    config.enc_dir = 1;
+    config.phys_enc_dir = 1;
+    let report = run(&config);
+    assert_finite(&report);
+    assert_eq!(report.trip_count, 0);
+    assert!(report.promotions > 0, "{:?}", report.status_counts);
+    assert!(report.max_gain_error_ppm <= CONVERGENCE_PPM);
+    assert!((report.iq_mean_a - 0.7).abs() < 0.05);
+    assert_eq!(report.waveform.len(), config.ticks as usize);
+    let mut prev = report.waveform[0].theta_e_fb;
+    let mut crossed = false;
+    for sample in &report.waveform[1..] {
+        let diff = wrap_diff(sample.theta_e_fb, prev);
+        assert!(
+            diff.abs() < 0.05,
+            "theta_e_fb spike at tick {}: {} -> {} (diff={diff})",
+            sample.tick,
+            prev,
+            sample.theta_e_fb
+        );
+        if prev > 6.0 && sample.theta_e_fb < 0.3 {
+            crossed = true;
+        }
+        prev = sample.theta_e_fb;
+    }
+    assert!(crossed, "expected positive electrical wrap");
+}
+
+#[test]
+fn encoder_zero_negative_speed_wrap_stays_stable() {
+    let mut config = tuned(-120.0, 0.7);
+    config.ticks = 6_000;
+    config.record_waveform = true;
+    config.enc_mech_zero_rad = 0.05;
+    config.enc_dir = 1;
+    config.phys_enc_dir = 1;
+    let report = run(&config);
+    assert_finite(&report);
+    assert_eq!(report.trip_count, 0);
+    assert!(report.promotions > 0, "{:?}", report.status_counts);
+    assert!(
+        report.final_gain_error_ppm <= CONVERGENCE_PPM,
+        "final_gain_error_ppm={} max={} promotions={}",
+        report.final_gain_error_ppm,
+        report.max_gain_error_ppm,
+        report.promotions
+    );
+    let mut prev = report.waveform[0].theta_e_fb;
+    let mut crossed = false;
+    for sample in &report.waveform[1..] {
+        let diff = wrap_diff(sample.theta_e_fb, prev);
+        assert!(
+            diff.abs() < 0.05,
+            "negative theta_e_fb spike at tick {}: {} -> {} (diff={diff})",
+            sample.tick,
+            prev,
+            sample.theta_e_fb
+        );
+        if prev < 0.3 && sample.theta_e_fb > 6.0 {
+            crossed = true;
+        }
+        prev = sample.theta_e_fb;
+    }
+    assert!(crossed, "expected negative electrical wrap");
+}
+
+fn polarity_config(phys_enc_dir: i8, enc_dir: i8) -> ClosedLoopConfig {
+    let mut config = tuned(120.0, 0.7);
+    config.ticks = 6_000;
+    config.record_waveform = true;
+    config.enc_mech_zero_rad = 1.23;
+    config.phys_enc_dir = phys_enc_dir;
+    config.enc_dir = enc_dir;
+    config
+}
+
+#[test]
+fn inverted_encoder_inverts_feedback_and_recovers_with_enc_dir_minus_one() {
+    let bad = run(&polarity_config(-1, 1));
+    assert_finite(&bad);
+    let bad_mech = wrap_diff(bad.waveform[200].theta_mech, bad.waveform[100].theta_mech);
+    let bad_elec = wrap_diff(bad.waveform[200].theta_e_fb, bad.waveform[100].theta_e_fb);
+    assert!(
+        bad_mech > 0.02,
+        "fixture must rotate positively: {bad_mech}"
+    );
+    assert!(
+        bad_elec < -0.02,
+        "uncompensated polarity must invert: {bad_elec}"
+    );
+    let good = run(&polarity_config(-1, -1));
+    assert_finite(&good);
+    assert_eq!(good.trip_count, 0);
+    assert!(good.promotions > 0, "{:?}", good.status_counts);
+    assert!(good.max_gain_error_ppm <= CONVERGENCE_PPM);
+    assert!((good.iq_mean_a - 0.7).abs() < 0.05);
+    let good_mech = wrap_diff(good.waveform[200].theta_mech, good.waveform[100].theta_mech);
+    let good_elec = wrap_diff(good.waveform[200].theta_e_fb, good.waveform[100].theta_e_fb);
+    assert!(good_mech > 0.02);
+    assert!(
+        good_elec > 0.02,
+        "compensated polarity must follow positive: {good_elec}"
+    );
+}
+
+#[test]
+fn inverted_encoder_dynamic_fails_to_accelerate_and_recovers_with_enc_dir_minus_one() {
+    let base = tuned(0.0, 0.7);
+    let dynamic = ClosedLoopConfig {
+        ticks: 20_000,
+        speed: SpeedMode::Dynamic {
+            load_torque_nm: 0.12,
+            viscous_b: 0.00342,
+            initial_mech_rpm: 90.0,
+        },
+        ..base
+    };
+    let bad = run(&ClosedLoopConfig {
+        enc_mech_zero_rad: 1.23,
+        phys_enc_dir: -1,
+        enc_dir: 1,
+        ..dynamic
+    });
+    assert_finite(&bad);
+    assert!(
+        bad.trip_count > 0 || bad.final_speed_mech_rpm < 100.0,
+        "uncompensated polarity unexpectedly accelerated: rpm={} trips={}",
+        bad.final_speed_mech_rpm,
+        bad.trip_count
+    );
+    let good = run(&ClosedLoopConfig {
+        enc_mech_zero_rad: 1.23,
+        phys_enc_dir: -1,
+        enc_dir: -1,
+        ..dynamic
+    });
+    assert_finite(&good);
+    assert_eq!(good.trip_count, 0);
+    assert!(
+        good.final_speed_mech_rpm > 105.0,
+        "rpm={}",
+        good.final_speed_mech_rpm
+    );
+    assert!(good.promotions > 0, "{:?}", good.status_counts);
+    assert!(good.max_gain_error_ppm <= CONVERGENCE_PPM);
+}
+
+#[test]
+fn encoder_config_validation_rejects_bad_fields() {
+    let base = ClosedLoopConfig::nominal();
+    for dir in [0_i8, 2, -2] {
+        assert!(ClosedLoopConfig {
+            enc_dir: dir,
+            ..base
+        }
+        .validate()
+        .is_err());
+        assert!(ClosedLoopConfig {
+            phys_enc_dir: dir,
+            ..base
+        }
+        .validate()
+        .is_err());
+    }
+    for zero in [
+        f64::NAN,
+        -1.0e-6,
+        std::f64::consts::TAU,
+        1.0e9,
+        f64::from_bits(0x8000_0000_0000_0000),
+    ] {
+        assert!(ClosedLoopConfig {
+            enc_mech_zero_rad: zero,
+            ..base
+        }
+        .validate()
+        .is_err());
+    }
+    assert!(ClosedLoopConfig {
+        enc_mech_zero_rad: 0.0,
+        ..base
+    }
+    .validate()
+    .is_ok());
+    assert!(ClosedLoopConfig {
+        enc_dir: -1,
+        ..base
+    }
+    .validate()
+    .is_ok());
+}
+
 #[test]
 fn parameter_json_matches_compiled_constants() {
     let json = render_sim_params_json();

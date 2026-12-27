@@ -79,7 +79,8 @@ pub(crate) fn promotions() -> u32 {
 #[cfg(not(any(
     feature = "hil-enable-zero",
     feature = "hil-open-loop",
-    feature = "hil-calib-rww"
+    feature = "hil-calib-rww",
+    feature = "hil-enc-align"
 )))]
 mod normal_can {
     use super::*;
@@ -92,7 +93,8 @@ mod normal_can {
 #[cfg(not(any(
     feature = "hil-enable-zero",
     feature = "hil-open-loop",
-    feature = "hil-calib-rww"
+    feature = "hil-calib-rww",
+    feature = "hil-enc-align"
 )))]
 pub(crate) use normal_can::{
     count_can_rejected, count_can_tx_busy, note_can_rx, publish_can_state,
@@ -115,7 +117,7 @@ pub(crate) fn log_persist(outcome: &PersistOutcome) {
 }
 
 pub(crate) fn report(isr_budget_cycles: u32) {
-    #[cfg(not(feature = "hil-open-loop"))]
+    #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
     if let Some(fast) = ipc::fast_snapshot() {
         defmt::info!(
             "fast theta_e={} vbus_v={} isr_cycles={=u32} state=0x{=u32:x} drop={=u16}",
