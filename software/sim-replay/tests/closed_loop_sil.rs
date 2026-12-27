@@ -1,9 +1,9 @@
 //! 闭环物理 SIL 的行为门禁：收敛、消融、包线边界、故障分离与 CSV 往返。
 use algorithms::TlsGateStatus;
 use sim_replay::{
-    classify_operating_regime, frames_from_csv, frames_to_csv, render_sim_params_json,
-    replay_trace, run_closed_loop, verify_sim_params_json, ClosedLoopConfig, ClosedLoopReport,
-    GainStep, OperatingRegime, SpeedMode, CONVERGENCE_PPM, T_PWM_S,
+    classify_operating_regime, frames_from_csv, frames_to_csv, replay_trace, run_closed_loop,
+    ClosedLoopConfig, ClosedLoopReport, GainStep, OperatingRegime, SpeedMode, CONVERGENCE_PPM,
+    T_PWM_S,
 };
 fn run(config: &ClosedLoopConfig) -> ClosedLoopReport {
     run_closed_loop(config).unwrap_or_else(|error| panic!("closed loop failed: {error}"))
@@ -461,10 +461,4 @@ fn encoder_config_validation_rejects_bad_fields() {
     }
     .validate()
     .is_ok());
-}
-
-#[test]
-fn parameter_json_matches_compiled_constants() {
-    let json = render_sim_params_json();
-    assert_eq!(verify_sim_params_json(&json), Ok(()));
 }

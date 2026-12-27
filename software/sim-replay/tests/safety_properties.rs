@@ -7,7 +7,7 @@ use contracts::Duty;
 use foc_fast_core::motor::chain_current::MotorParams;
 use foc_fast_core::motor::chain_sense::SenseParams;
 use foc_fast_core::motor::chain_svpwm::space_vector_pwm;
-use foc_fast_core::{FastInput, FastLoop};
+use foc_fast_core::{mit_impedance, FastInput, FastLoop, MitCommand, MitFeedback, MitLimits};
 use motor_safety::{CalibrationBank, RawSafetyInput, SafetySupervisor};
 struct SplitMix64(u64);
 impl SplitMix64 {
@@ -370,4 +370,94 @@ fn prop_fast_loop_extreme_inputs_never_panic_or_exceed_d_max() {
     }
     assert!(outputs > 1_000, "outputs={outputs}");
     assert!(rejects > 1_000, "rejects={rejects}");
+}
+
+#[test]
+fn mit_impedance_rejects_non_finite_gain_and_current_limit() {
+    let fb = MitFeedback {
+        theta_rad: 0.0,
+        omega_rad_s: 0.0,
+    };
+    let cmd = MitCommand {
+        theta_des_rad: 0.0,
+        omega_des_rad_s: 0.0,
+        kp_nm_per_rad: 1.0,
+        kd_nm_s_per_rad: 0.1,
+        tau_ff_nm: 0.0,
+    };
+    let limits = |max_iq_amps: f32| MitLimits {
+        max_torque_nm: 1.0,
+        kt_nm_per_a: 0.5,
+        max_iq_amps,
+    };
+    for kp in [f32::NAN, f32::INFINITY] {
+        let bad = MitCommand {
+            kp_nm_per_rad: kp,
+            ..cmd
+        };
+        assert!(mit_impedance(bad, fb, limits(1.0)).is_none(), "kp={kp}");
+    }
+    for kd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let bad = MitCommand {
+            kd_nm_s_per_rad: kd,
+            ..cmd
+        };
+        assert!(mit_impedance(bad, fb, limits(1.0)).is_none(), "kd={kd}");
+    }
+    for max_iq in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(
+            mit_impedance(cmd, fb, limits(max_iq)).is_none(),
+            "max_iq={max_iq}"
+        );
+    }
+}
+
+#[test]
+fn rearm_checked_recovers_every_nonfatal_trip_reason() {
+    for reason in [
+        TripReason::OverCurrentRaw,
+        TripReason::KclRho,
+        TripReason::RailClip,
+        TripReason::AdcTimeout,
+        TripReason::PwmWindow,
+        TripReason::OverVoltage,
+        TripReason::UnderVoltage,
+        TripReason::NfaultPin,
+        TripReason::EncoderLoss,
+        TripReason::CtrlInvalid,
+        TripReason::Watchdog,
+        TripReason::Glitch,
+    ] {
+        let mut supervisor = SafetySupervisor::new();
+        let _ = supervisor.trip(reason);
+        let _ = supervisor.latch();
+        assert!(
+            supervisor.rearm_checked(true, true),
+            "{reason:?} must be recoverable"
+        );
+        assert_eq!(supervisor.state(), SafetyState::Armed);
+    }
+}
+
+#[test]
+fn evaluate_raw_accepts_tick_wrap_from_u32_max_to_zero() {
+    let mut supervisor = SafetySupervisor::new();
+    for tick in [u32::MAX, 0, 1] {
+        let verdict = supervisor.evaluate_raw(RawSafetyInput {
+            code: [2_048; 3],
+            window_ok: true,
+            adc_ok: true,
+            tick,
+        });
+        assert_eq!(verdict.state, SafetyState::Armed, "tick {tick}");
+        assert_eq!(verdict.reason, None, "tick {tick}");
+    }
+    let verdict = supervisor.evaluate_raw(RawSafetyInput {
+        code: [2_048; 3],
+        window_ok: true,
+        adc_ok: true,
+        tick: 3,
+    });
+    assert_eq!(verdict.state, SafetyState::Tripped);
+    assert_eq!(verdict.reason, Some(TripReason::PwmWindow));
 }
