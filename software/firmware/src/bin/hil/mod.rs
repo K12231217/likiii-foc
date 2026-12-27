@@ -5,7 +5,8 @@
 #[cfg(any(
     feature = "hil-enable-zero",
     feature = "hil-open-loop",
-    feature = "hil-calib-rww"
+    feature = "hil-calib-rww",
+    feature = "hil-enc-align"
 ))]
 pub(crate) fn can_state_hil_probe(state: &crate::CanState) {
     let _ = (
@@ -112,3 +113,310 @@ mod ol {
 
 #[cfg(feature = "hil-open-loop")]
 pub(crate) use ol::*;
+
+#[cfg(feature = "hil-enc-align")]
+mod align {
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    use algorithms::motor::config_policy as policy;
+    use algorithms::motor::service_encoder::{
+        check_return, classify_align_sample, AlignEstimate, AlignFault, AlignSample, HoldTracker,
+        SweepEstimator, ALIGN_SEGMENT_COUNT,
+    };
+    use algorithms::motor::service_gate::CalibStore;
+    use bsp::motor::service_timebase;
+    use contracts::joint::config_budget::ISR_PERIOD_US;
+    use contracts::motor::config_hw;
+    use contracts::motor::protocol_types::{DqTarget, Duty};
+    use defmt::info;
+    use foc_fast_core::motor::chain_fast::{FastInput, FastLoop};
+    use foc_fast_core::motor::chain_foc::{sin_cos, SinCos};
+    use rtic_monotonics::fugit::ExtU32;
+    use rtic_monotonics::systick::prelude::*;
+
+    use crate::calibration;
+    use crate::ipc;
+    use crate::{Mono, ENC_FLAG_LATCHED, ENC_FLAG_MAG_WARN, ENC_FLAG_OK, ENC_FLAG_REJECTED};
+
+    const I_ALIGN_AMPS: f32 = 0.25;
+    const MAX_ALIGN_AMPS: f32 = 0.30;
+    const RAMP_US: u32 = 100_000;
+    const PREHOLD_US: u32 = 300_000;
+    const SWEEP_US: u32 = 2_000_000;
+    const RETURN_SETTLE_US: u32 = 300_000;
+    const TIMEOUT_US: u32 = 6_000_000;
+    const TICK_US: u32 = 2_000;
+    const CLEAR_ALIGN_FAULT: u32 = ENC_FLAG_MAG_WARN | ENC_FLAG_REJECTED | ENC_FLAG_LATCHED;
+
+    static ACTIVE: AtomicU32 = AtomicU32::new(0);
+    static THETA_BITS: AtomicU32 = AtomicU32::new(0);
+    static D_AMPS_BITS: AtomicU32 = AtomicU32::new(0);
+    static ABORTED: AtomicU32 = AtomicU32::new(0);
+
+    pub(crate) fn init() {
+        THETA_BITS.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        D_AMPS_BITS.store(0.0_f32.to_bits(), Ordering::Relaxed);
+        ABORTED.store(0, Ordering::Release);
+        ACTIVE.store(1, Ordering::Release);
+    }
+
+    fn set_drive(theta_rad: f32, d_amps: f32) {
+        THETA_BITS.store(theta_rad.to_bits(), Ordering::Relaxed);
+        D_AMPS_BITS.store(d_amps.to_bits(), Ordering::Relaxed);
+        ACTIVE.store(1, Ordering::Release);
+    }
+
+    fn request_stop() {
+        ACTIVE.store(0, Ordering::Release);
+    }
+
+    fn abort_drive() {
+        ABORTED.store(1, Ordering::Release);
+        ACTIVE.store(0, Ordering::Release);
+    }
+
+    pub(crate) fn step_align(fast: &mut FastLoop, code: [u16; 3], vbus_raw: u16) -> Option<Duty> {
+        if ACTIVE.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let theta = f32::from_bits(THETA_BITS.load(Ordering::Relaxed));
+        let d_amps = f32::from_bits(D_AMPS_BITS.load(Ordering::Relaxed));
+        let vbus_v = f32::from(vbus_raw) * config_hw::VBUS_MV_PER_LSB * 0.001;
+        if !theta.is_finite()
+            || !d_amps.is_finite()
+            || !(0.0..=MAX_ALIGN_AMPS).contains(&d_amps)
+            || vbus_raw < policy::VBUS_UVLO_RAW
+        {
+            abort_drive();
+            return None;
+        }
+        let (sin, cos) = sin_cos(theta);
+        let input = FastInput {
+            code,
+            theta_e_rad: theta,
+            omega_e_rad_s: 0.0,
+            target: DqTarget {
+                d_amps,
+                q_amps: 0.0,
+            },
+            vbus_v,
+            inv_vbus: 1.0 / vbus_v,
+            dt_s: (ISR_PERIOD_US as f32) * 1e-6,
+        };
+        let Some(out) = fast.step_with_frame(input, SinCos { sin, cos }) else {
+            abort_drive();
+            return None;
+        };
+        Some(Duty::Pwm {
+            a: out.duty[0],
+            b: out.duty[1],
+            c: out.duty[2],
+        })
+    }
+
+    #[derive(Clone, Copy)]
+    enum Stage {
+        Hold {
+            start_us: u32,
+            tracker: HoldTracker,
+        },
+        Sweep {
+            start_us: u32,
+            estimator: SweepEstimator,
+        },
+        Return {
+            start_us: u32,
+            tracker: HoldTracker,
+        },
+    }
+
+    fn sample_angle(now_us: u32, start_us: u32) -> AlignSample {
+        let frame = ipc::read_enc_frame().map(|f| (f.t_us, f.theta_e_rad, f.health_flags));
+        classify_align_sample(frame, now_us, start_us, ENC_FLAG_OK, CLEAR_ALIGN_FAULT)
+    }
+
+    fn run_aborted() -> bool {
+        ABORTED.load(Ordering::Acquire) != 0
+            || ipc::interlock_latched()
+            || ipc::supervisor_faulted()
+            || !calibration::bridge_armed()
+    }
+
+    fn tick_hold(
+        now_us: u32,
+        start_us: u32,
+        tracker: &mut HoldTracker,
+        angle: Option<f32>,
+    ) -> Option<f32> {
+        let elapsed = now_us.wrapping_sub(start_us);
+        let ramp = elapsed.min(RAMP_US) as f32 / RAMP_US as f32;
+        set_drive(0.0, I_ALIGN_AMPS * ramp);
+        if elapsed < RAMP_US + PREHOLD_US {
+            return None;
+        }
+        match angle {
+            Some(theta) => tracker.push(now_us, theta),
+            None => {
+                tracker.reset();
+                None
+            }
+        }
+    }
+
+    fn tick_sweep(
+        now_us: u32,
+        start_us: u32,
+        estimator: &mut SweepEstimator,
+        angle: Option<f32>,
+    ) -> Result<Option<AlignEstimate>, AlignFault> {
+        let elapsed = now_us.wrapping_sub(start_us);
+        let progress = (elapsed as f32 / SWEEP_US as f32).min(1.0);
+        let Some(theta) = angle else {
+            set_drive(0.0, I_ALIGN_AMPS);
+            return Err(AlignFault::Signal);
+        };
+        let segment = ((progress * ALIGN_SEGMENT_COUNT as f32) as u8)
+            .min(ALIGN_SEGMENT_COUNT.saturating_sub(1));
+        if let Err(fault) = estimator.push(theta, segment) {
+            set_drive(0.0, I_ALIGN_AMPS);
+            return Err(fault);
+        }
+        if elapsed >= SWEEP_US {
+            set_drive(0.0, I_ALIGN_AMPS);
+            return estimator.finish().map(Some);
+        }
+        set_drive(core::f32::consts::TAU * progress, I_ALIGN_AMPS);
+        Ok(None)
+    }
+
+    fn tick_return(
+        now_us: u32,
+        start_us: u32,
+        tracker: &mut HoldTracker,
+        angle: Option<f32>,
+        estimate: AlignEstimate,
+    ) -> Result<bool, AlignFault> {
+        let Some(theta) = angle else {
+            return Err(AlignFault::Signal);
+        };
+        set_drive(0.0, I_ALIGN_AMPS);
+        if now_us.wrapping_sub(start_us) < RETURN_SETTLE_US {
+            return Ok(false);
+        }
+        let Some(final_angle) = tracker.push(now_us, theta) else {
+            return Ok(false);
+        };
+        check_return(final_angle, estimate.zero_rad).map(|()| true)
+    }
+
+    pub(crate) async fn run(store: &mut CalibStore) {
+        let start_us = service_timebase::now_us();
+        let mut stage = Stage::Hold {
+            start_us,
+            tracker: HoldTracker::new(),
+        };
+        let mut estimate: Option<AlignEstimate> = None;
+        let mut fault = run_aborted().then_some(AlignFault::Signal);
+        while fault.is_none() {
+            let now_us = service_timebase::now_us();
+            if run_aborted() {
+                fault = Some(AlignFault::Signal);
+                break;
+            }
+            if now_us.wrapping_sub(start_us) > TIMEOUT_US {
+                fault = Some(AlignFault::Unstable);
+                break;
+            }
+            let angle = match sample_angle(now_us, start_us) {
+                AlignSample::Angle(theta) => Some(theta),
+                AlignSample::Pending => None,
+                AlignSample::Fault => {
+                    fault = Some(AlignFault::Signal);
+                    break;
+                }
+            };
+            match stage {
+                Stage::Hold {
+                    start_us,
+                    mut tracker,
+                } => {
+                    if let Some(zero) = tick_hold(now_us, start_us, &mut tracker, angle) {
+                        stage = Stage::Sweep {
+                            start_us: now_us,
+                            estimator: SweepEstimator::new(zero),
+                        };
+                    } else {
+                        stage = Stage::Hold { start_us, tracker };
+                    }
+                }
+                Stage::Sweep {
+                    start_us,
+                    mut estimator,
+                } => match tick_sweep(now_us, start_us, &mut estimator, angle) {
+                    Ok(Some(result)) => {
+                        estimate = Some(result);
+                        stage = Stage::Return {
+                            start_us: now_us,
+                            tracker: HoldTracker::new(),
+                        };
+                    }
+                    Ok(None) => {
+                        stage = Stage::Sweep {
+                            start_us,
+                            estimator,
+                        };
+                    }
+                    Err(error) => {
+                        fault = Some(error);
+                        break;
+                    }
+                },
+                Stage::Return {
+                    start_us,
+                    mut tracker,
+                } => {
+                    let Some(result) = estimate else {
+                        fault = Some(AlignFault::Signal);
+                        break;
+                    };
+                    match tick_return(now_us, start_us, &mut tracker, angle, result) {
+                        Ok(true) => break,
+                        Ok(false) => stage = Stage::Return { start_us, tracker },
+                        Err(error) => {
+                            fault = Some(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            Mono::delay(TICK_US.micros()).await;
+        }
+        request_stop();
+        Mono::delay(TICK_US.micros()).await;
+        match (estimate, fault) {
+            (Some(result), None) => {
+                let outcome = calibration::persist_enc_align(store, result.zero_rad, result.dir);
+                crate::diagnostics::log_persist(&outcome);
+                info!(
+                    "enc_align ok=1 zero={} dir={=i8} pole_pairs={} wrote={} fault={=u8} slot={=u8} seq={=u32}",
+                    result.zero_rad,
+                    result.dir,
+                    result.pole_pairs_est,
+                    outcome.wrote,
+                    outcome.fault,
+                    outcome.slot,
+                    outcome.seq
+                );
+            }
+            _ => {
+                info!(
+                    "enc_align ok=0 fault={=u8}",
+                    fault.map_or(0, |error| error.as_u8())
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "hil-enc-align")]
+pub(crate) use align::{init as align_init, run as run_align, step_align};

@@ -11,7 +11,9 @@ use self::math::{do2_from_half_width, powi_f32};
 use crate::motor::config_policy as policy;
 use crate::motor::service_math::sqrt_f32;
 use contracts::motor::config_hw as hw;
-use contracts::motor::protocol_calib::{CalibError, CalibRecord, CALIB_RECORD_BYTES};
+use contracts::motor::protocol_calib::{
+    is_valid_enc_align, CalibError, CalibRecord, CALIB_RECORD_BYTES, ENC_POLE_PAIRS,
+};
 use contracts::motor::protocol_types::RawSample3;
 use contracts::Trust;
 
@@ -355,6 +357,7 @@ pub enum BootSlotFault {
     Uid,
     Offset,
     Gain,
+    EncAlign,
 }
 
 impl BootSlotFault {
@@ -366,6 +369,7 @@ impl BootSlotFault {
             Self::Uid => 4,
             Self::Offset => 5,
             Self::Gain => 6,
+            Self::EncAlign => 7,
         }
     }
 }
@@ -415,6 +419,7 @@ pub fn validate_boot_slot(
         CalibError::Magic => BootSlotFault::Missing,
         CalibError::Version => BootSlotFault::Version,
         CalibError::Crc => BootSlotFault::Crc,
+        CalibError::EncAlign => BootSlotFault::EncAlign,
     })?;
     if record.board_uid != uid_words(uid96) {
         return Err(BootSlotFault::Uid);
@@ -461,6 +466,8 @@ pub struct FrozenCalib {
     pub offset_safe_off_lsb: [i16; 3],
     pub gain_q14: [u16; 2],
     pub ovp_mv: u16,
+    pub enc_mech_zero_bits: u32,
+    pub enc_dir: i8,
 }
 
 /// 待写入的槽、新 `seq` 与完整 64 B 记录。
@@ -536,6 +543,7 @@ impl CalibStore {
         if !offset_in_envelope(frozen.offset_enable_lsb)
             || !offset_in_envelope(frozen.offset_safe_off_lsb)
             || !gains_in_envelope(frozen.gain_q14)
+            || !is_valid_enc_align(frozen.enc_mech_zero_bits, frozen.enc_dir, ENC_POLE_PAIRS)
         {
             return Err(CommitError::InvalidRecord);
         }
@@ -546,6 +554,8 @@ impl CalibStore {
                 && active.record.offset_safe_off_lsb == frozen.offset_safe_off_lsb
                 && active.record.gain_q14 == frozen.gain_q14
                 && active.record.ovp_mv == frozen.ovp_mv
+                && active.record.enc_mech_zero_bits == frozen.enc_mech_zero_bits
+                && active.record.enc_dir == frozen.enc_dir
         }) {
             return Ok(CommitAction::Unchanged);
         }
@@ -567,6 +577,9 @@ impl CalibStore {
             offset_safe_off_lsb: frozen.offset_safe_off_lsb,
             gain_q14: frozen.gain_q14,
             ovp_mv: frozen.ovp_mv,
+            enc_mech_zero_bits: frozen.enc_mech_zero_bits,
+            enc_dir: frozen.enc_dir,
+            enc_pole_pairs: ENC_POLE_PAIRS,
         };
         let plan = CommitPlan {
             slot,
