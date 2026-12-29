@@ -1,15 +1,15 @@
 {
-  "git_head": "e18696740a36770d53ed293c028288658aee67a1",
+  "git_head": "8d5af336c22e0a8d18ccc30cc770991aa2c6316a",
   "mode": "safe-off",
-  "elf_sha256": "8f78a1e5ab2d2141",
+  "elf_sha256": "3f6c07ec147fa375",
   "pass": true,
-  "timestamp_utc": 1798543471,
+  "timestamp_utc": 1798562591,
   "max_cycles_cap": null,
   "zero_vector_ccr": [0, 0, 0],
   "zero_chk": null,
   "dwt": {
   "isr_last": 1184,
-  "isr_max": 1465,
+  "isr_max": 1535,
   "isr_overruns": 0,
   "isr_budget": 4250,
   "isr_count": 20003,
@@ -18,5 +18,5 @@
   "calib_steps": 19993,
   "calib_dropped": 0
 },
-  "log": "D:/AI/ocra/mit-motor/fix-deadtime-bw4000/.scratch/hil/bench.log"
+  "log": "D:/AI/ocra/mit-motor/feat-dt-kcl-aw/.scratch/hil/bench.log"
 }
