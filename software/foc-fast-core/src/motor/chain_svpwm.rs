@@ -143,7 +143,7 @@ pub fn normalize_volts_with_inv(alpha_v: f32, beta_v: f32, inv_vbus: f32) -> Opt
     Some((alpha_v * scale, beta_v * scale))
 }
 
-/// 死区补偿参数：占空比修正量与电流滞环阈值。
+/// 死区补偿参数：占空比修正量与电流线性过渡半宽。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DeadtimeCompConfig {
     pub dt_duty: f32,
@@ -166,8 +166,22 @@ pub struct DeadtimeCompState {
 }
 
 #[inline]
-fn compensated_modulation(m: ClampedModulation, sign: i8, dt_duty: f32) -> ClampedModulation {
-    let ratio = m.get().to_ratio() + 2.0 * (sign as f32) * dt_duty;
+fn ramp_scale(current_a: f32, inv_hyst: f32) -> f32 {
+    if current_a == 0.0 {
+        return 0.0;
+    }
+    let scaled = current_a * inv_hyst;
+    let upper = if scaled > 1.0 { 1.0 } else { scaled };
+    if upper < -1.0 {
+        -1.0
+    } else {
+        upper
+    }
+}
+
+#[inline]
+fn compensated_modulation(m: ClampedModulation, scale: f32, dt_duty: f32) -> ClampedModulation {
+    let ratio = m.get().to_ratio() + 2.0 * scale * dt_duty;
     ClampedModulation::new_clamped(Q15::from_ratio(ratio))
 }
 
@@ -203,12 +217,17 @@ pub fn apply_deadtime_comp(
         next_sign(prev_c, i_c, cfg.i_hyst_amps),
     ];
     state.sign = signs;
+    let inv_hyst = 1.0 / cfg.i_hyst_amps;
+    let [scale_a, scale_b, scale_c] = [
+        ramp_scale(i_a, inv_hyst),
+        ramp_scale(i_b, inv_hyst),
+        ramp_scale(i_c, inv_hyst),
+    ];
     let [m_a, m_b, m_c] = duty;
-    let [sign_a, sign_b, sign_c] = signs;
     [
-        compensated_modulation(m_a, sign_a, cfg.dt_duty),
-        compensated_modulation(m_b, sign_b, cfg.dt_duty),
-        compensated_modulation(m_c, sign_c, cfg.dt_duty),
+        compensated_modulation(m_a, scale_a, cfg.dt_duty),
+        compensated_modulation(m_b, scale_b, cfg.dt_duty),
+        compensated_modulation(m_c, scale_c, cfg.dt_duty),
     ]
 }
 
