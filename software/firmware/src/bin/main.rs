@@ -122,7 +122,7 @@ const ENC_EXTRAP_MAX_US: u32 = policy::ENC_EXTRAP_MAX_US;
 const FAST_PUB_DIV: u8 = 20;
 #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 const DEADTIME_COMP_CFG: DeadtimeCompConfig = DeadtimeCompConfig::from_timing(
-    config_hw::PWM_DEADTIME_NS as f32 * 1.0e-9,
+    policy::DEADTIME_COMP_EFF_NS * 1.0e-9,
     ISR_PERIOD_US as f32 * 1.0e-6,
     policy::DEADTIME_COMP_HYST_A,
 );

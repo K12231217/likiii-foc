@@ -3,7 +3,7 @@
 use contracts::joint::protocol_wire::modulation_to_duty_norm;
 use contracts::motor::config_hw as hw;
 use contracts::motor::protocol_safety::ActiveCalibration;
-use contracts::motor::protocol_types::DqTarget;
+use contracts::motor::protocol_types::{ClampedModulation, DqTarget, PhaseCurrent, Q15};
 use foc_fast_core::motor::chain_sense::currents;
 use foc_fast_core::{
     apply_deadtime_comp, DeadtimeCompConfig, DeadtimeCompState, FastInput, FastLoop, FastOutput,
@@ -168,6 +168,109 @@ fn duty_delta(left: &FastOutput, right: &FastOutput) -> [f32; 3] {
         *slot = modulation_to_duty_norm(*l) - modulation_to_duty_norm(*r);
     }
     delta
+}
+
+const RAMP_CFG: DeadtimeCompConfig = DeadtimeCompConfig {
+    dt_duty: 0.004,
+    i_hyst_amps: 0.02,
+};
+
+fn modulation_from_duty(duty: f32) -> ClampedModulation {
+    ClampedModulation::new_clamped(Q15::from_ratio(2.0 * duty - 1.0))
+}
+
+fn phase(a: f32, b: f32, c: f32) -> PhaseCurrent {
+    PhaseCurrent {
+        a_amps: a,
+        b_amps: b,
+        c_amps: c,
+    }
+}
+
+fn duty_norm(m: ClampedModulation) -> f32 {
+    modulation_to_duty_norm(m)
+}
+
+#[test]
+fn zero_band_linear_ramp_eliminates_negative_latch_bias() {
+    let base = [
+        modulation_from_duty(0.5),
+        modulation_from_duty(0.45),
+        modulation_from_duty(0.55),
+    ];
+    let base_a = duty_norm(base[0]);
+    let mut state = DeadtimeCompState::default();
+    let warm = apply_deadtime_comp(base, phase(-0.5, 0.5, -0.5), RAMP_CFG, &mut state, true);
+    assert_eq!(state.sign, [-1, 1, -1]);
+    assert!(
+        duty_norm(warm[0]) < base_a - 0.003,
+        "negative history must still shift saturated A by -dt"
+    );
+
+    let zero = apply_deadtime_comp(base, phase(0.0, 0.5, -0.5), RAMP_CFG, &mut state, true);
+    assert_eq!(
+        state.sign,
+        [-1, 1, -1],
+        "hysteresis sign observation must be preserved"
+    );
+    assert!(
+        (duty_norm(zero[0]) - base_a).abs() < 1.0e-9,
+        "zero current must produce strictly zero A-phase offset"
+    );
+
+    let pos = apply_deadtime_comp(base, phase(0.002, 0.5, -0.5), RAMP_CFG, &mut state, true);
+    let neg = apply_deadtime_comp(base, phase(-0.002, 0.5, -0.5), RAMP_CFG, &mut state, true);
+    let delta_pos = duty_norm(pos[0]) - base_a;
+    let delta_neg = duty_norm(neg[0]) - base_a;
+    let expected = 0.1 * RAMP_CFG.dt_duty;
+    assert!(
+        delta_pos > 0.0 && delta_pos < RAMP_CFG.dt_duty,
+        "zero-band ramp must not jump to full dt: delta_pos={delta_pos}"
+    );
+    assert!(
+        (delta_pos - expected).abs() < 2.0 / 32768.0,
+        "delta_pos={delta_pos} expected={expected}"
+    );
+    assert!(
+        (delta_pos + delta_neg).abs() < 2.0 / 32768.0,
+        "odd-symmetric ramp violated: pos={delta_pos} neg={delta_neg}"
+    );
+    let delta_b = duty_norm(pos[1]) - duty_norm(base[1]);
+    let delta_c = duty_norm(pos[2]) - duty_norm(base[2]);
+    assert!(
+        (delta_b - RAMP_CFG.dt_duty).abs() < 2.0 / 32768.0,
+        "delta_b={delta_b}"
+    );
+    assert!(
+        (delta_c + RAMP_CFG.dt_duty).abs() < 2.0 / 32768.0,
+        "delta_c={delta_c}"
+    );
+}
+
+#[test]
+fn zero_phase_a_produces_zero_d_axis_disturbance() {
+    let base = [
+        modulation_from_duty(0.5),
+        modulation_from_duty(0.45),
+        modulation_from_duty(0.55),
+    ];
+    let histories = [None, Some(-0.5), Some(0.5)];
+    for history in histories {
+        let mut state = DeadtimeCompState::default();
+        if let Some(i_a_hist) = history {
+            let _ =
+                apply_deadtime_comp(base, phase(i_a_hist, 0.5, -0.5), RAMP_CFG, &mut state, true);
+        }
+        let out = apply_deadtime_comp(base, phase(0.0, 0.5, -0.5), RAMP_CFG, &mut state, true);
+        let da = duty_norm(out[0]) - duty_norm(base[0]);
+        let db = duty_norm(out[1]) - duty_norm(base[1]);
+        let dc = duty_norm(out[2]) - duty_norm(base[2]);
+        let d_axis = 2.0 * da - db - dc;
+        assert!(
+            d_axis.abs() < 1.0e-4,
+            "history={history:?} d_axis={d_axis} delta=[{da},{db},{dc}]"
+        );
+    }
 }
 
 #[test]
