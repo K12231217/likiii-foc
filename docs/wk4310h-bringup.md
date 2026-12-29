@@ -8,7 +8,7 @@
 - 上电前确认功率板 3V3/5V 无短路、`nFAULT` 上拉正常；首次上电全程电源限流 0.5 A，若电源进入 CC 或母线跌出 7.0–27.0 V 窗口立即断电。
 - 本板通过 `COMP6 + DAC4_CH2 -> TIM1 Break`（`BKE=true`、`SYSCFG_CFGR2` 锁）提供硬件异步过压关桥，软件 OVP/ISR 为次级保护；出现异味、冒烟、异常温升、持续过流、`nFAULT` 拉低、编码器 CRC 连续错误、`isr_overruns > 0` 时立即物理断电并记录。
 - 旧 `hil-open-loop` 固件实测参数是 6.2 V / 78.125 Hz 电频率（按 C2208 台架配置），对 WK4310H 在 24 V 下估算电流约 1.1 A，超过额定 0.9 A 与 0.5 A 限流；**不得直接用于 WK4310H 首上电**。
-- 默认固件已在 20 kHz `run_fast_step` 路径接入死区补偿（`apply_deadtime_comp`），仅当 `FastLoop` 已应用有效标定（`calibration_generation != 0`）时生效；未标定或标定无效时原样透传零改动。补偿死区取 `DEADTIME_COMP_EFF_NS = 55.0 ns`（首轮 24 V 裸定子实测残余 `+30.6 mV ≈ 55 ns`），硬件 TIM1 DTG 仍为只读 `PWM_DEADTIME_NS = 200 ns`；零区 `|i| < 0.02 A` 采用线性斜坡归零以消除单边 d 轴偏置。`CURRENT_BW_RAD_S` 保持 `2700 rad/s`（`3400 rad/s` 未通过 `closed_loop_sil` 基线门禁）；裸定子开桥复测数据见 Round 3 存档，整机带转子旋转/锁轴终验待装机后执行。
+- 默认固件已在 20 kHz `run_fast_step` 路径接入死区补偿（`apply_deadtime_comp`），仅当 `FastLoop` 已应用有效标定（`calibration_generation != 0`）时生效；未标定或标定无效时原样透传零改动。补偿死区取 `DEADTIME_COMP_EFF_NS = 55.0 ns`（首轮 24 V 裸定子实测残余 `+30.6 mV ≈ 55 ns`），硬件 TIM1 DTG 仍为只读 `PWM_DEADTIME_NS = 200 ns`；零区 `|i| < 0.02 A` 采用线性斜坡归零以消除单边 d 轴偏置；送入死区补偿前先去除三相共模零序，使其与 Clarke 零序口径一致。`CURRENT_BW_RAD_S` 保持 `2700 rad/s`（`3400 rad/s` 未通过 `closed_loop_sil` 基线门禁）；裸定子开桥复测数据见 Round 3 存档，整机带转子旋转/锁轴终验待装机后执行。
 - 工具：`cargo xtask flash` / `rtt` / `size` / `verify`；无硬件自检 `python tools/can_host.py --self-test`；CANable2 走 `slcan`，Classic CAN 1 Mbit/s，节点地址 1（`--interface slcan --channel <端口> --bitrate 1000000`）。
 
 ## 1. 离线检查相阻/相感与绝缘

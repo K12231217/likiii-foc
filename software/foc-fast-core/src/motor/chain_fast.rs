@@ -1,7 +1,7 @@
 //! 20 kHz 快环纯状态转移：`Sense → Clarke → Park → CurrentLoop → InvPark → SVPWM`。
 
 use contracts::motor::protocol_safety::ActiveCalibration;
-use contracts::motor::protocol_types::{ClampedModulation, DqTarget, DqVolts};
+use contracts::motor::protocol_types::{ClampedModulation, DqTarget, DqVolts, PhaseCurrent};
 
 use crate::motor::chain_current::{CurrentLoop, MotorParams};
 use crate::motor::chain_foc::{clarke, inverse_park_with, park_with, sin_cos, Dq, SinCos};
@@ -122,7 +122,14 @@ impl FastLoop {
         };
         let mut duty = space_vector_pwm(m_alpha, m_beta);
         if let Some((cfg, converged)) = deadtime {
-            duty = apply_deadtime_comp(duty, phase_i, cfg, &mut self.deadtime, converged);
+            let [ia, ib, ic] = [phase_i.a_amps, phase_i.b_amps, phase_i.c_amps];
+            let i_cm = (ia + ib + ic) * (1.0 / 3.0);
+            let balanced = PhaseCurrent {
+                a_amps: ia - i_cm,
+                b_amps: ib - i_cm,
+                c_amps: ic - i_cm,
+            };
+            duty = apply_deadtime_comp(duty, balanced, cfg, &mut self.deadtime, converged);
         }
         Some(FastOutput { duty, i_dq, v_dq })
     }
