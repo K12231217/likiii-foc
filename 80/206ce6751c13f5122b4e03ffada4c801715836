@@ -1,0 +1,34 @@
+software/firmware/src/bin/calibration/mod.rs
+  h_e11b342b44f5f6 278-280
+software/foc-fast-core/src/motor/chain_fast.rs
+  h_e11b342b44f5f6 9-12,39-40,46-51,55,60-68,84-105,120,123-126
+software/algorithms/src/motor/config_policy.rs
+  h_e11b342b44f5f6 7,19,21
+software/sim-replay/tests/calibration_lifecycle.rs
+  h_e11b342b44f5f6 1-200
+docs/wk4310h-bringup.md
+  h_e11b342b44f5f6 11,88,93
+software/foc-fast-core/tests/deadtime_comp_path.rs
+  h_e11b342b44f5f6 1-227
+software/sim-replay/src/lib.rs
+  h_e11b342b44f5f6 12,66
+simulation/params/wk4310h.json
+  h_e11b342b44f5f6 24
+software/firmware/src/bin/main.rs
+  h_e11b342b44f5f6 104,123-128,814-815,826-827,1240,1244-1249,1313,1320,1382
+software/foc-fast-core/src/motor/chain_svpwm.rs
+  h_e11b342b44f5f6 187
+docs/evidence/issue01-deadtime.md
+  h_e11b342b44f5f6 7,46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "80206ce6751c13f5122b4e03ffada4c801715836",
+  "prompts": {},
+  "humans": {
+    "h_e11b342b44f5f6": {
+      "author": "LQY <3369604906@qq.com>"
+    }
+  }
+}
