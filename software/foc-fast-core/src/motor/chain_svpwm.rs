@@ -184,6 +184,7 @@ fn next_sign(previous: i8, current_a: f32, i_hyst_amps: f32) -> i8 {
 
 /// 三相死区补偿；标定未收敛时原样返回。
 #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
+#[inline(always)]
 pub fn apply_deadtime_comp(
     duty: [ClampedModulation; 3],
     phase_i: PhaseCurrent,

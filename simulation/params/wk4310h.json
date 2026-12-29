@@ -21,7 +21,7 @@
   "flux_wb": 0.010952380952380953,
   "rotor_inertia_kg_m2": 1.61e-5,
   "gear_ratio": 8.0,
-  "current_bw_rad_s": 1000.0,
+  "current_bw_rad_s": 2700.0,
   "tls_window_samples": 256,
   "tls_rail_low_code": 64,
   "tls_rail_high_code": 4032,

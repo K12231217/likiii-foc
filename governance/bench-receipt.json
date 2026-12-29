@@ -1,22 +1,22 @@
 {
-  "git_head": "c0ba029e8ee5d73db6e0e2ac7c6abe79656d2f31",
+  "git_head": "80206ce6751c13f5122b4e03ffada4c801715836",
   "mode": "safe-off",
-  "elf_sha256": "7622e943b71d71be",
+  "elf_sha256": "295eaba34dd827aa",
   "pass": true,
-  "timestamp_utc": 1798380328,
+  "timestamp_utc": 1798524813,
   "max_cycles_cap": null,
   "zero_vector_ccr": [0, 0, 0],
   "zero_chk": null,
   "dwt": {
-  "isr_last": 1163,
-  "isr_max": 1708,
+  "isr_last": 1184,
+  "isr_max": 1493,
   "isr_overruns": 0,
   "isr_budget": 4250,
-  "isr_count": 20011,
+  "isr_count": 20012,
   "adc_errors": 0,
   "ovp": 0,
-  "calib_steps": 20001,
+  "calib_steps": 20002,
   "calib_dropped": 0
 },
-  "log": "D:/AI/ocra/mit-motor/enc-zero-design/.scratch/hil/bench.log"
+  "log": "D:/AI/ocra/mit-motor/k1-t1-integration/.scratch/hil/bench.log"
 }

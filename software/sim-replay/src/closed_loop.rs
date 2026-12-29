@@ -168,7 +168,18 @@ pub enum EncoderModel {
     Mt6701,
 }
 
-/// 逐拍波形：`t_ms = tick·T_PWM` 为积分前状态，`vq_v/duty_peak` 是该拍施加的命令。
+/// 小信号正弦参考：`bias_a + amplitude_a·sin(2π·freq_hz·(tick−start_tick)·T_PWM)`，仅 `TargetMode::Dq`。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IqSineRef {
+    pub bias_a: f64,
+    pub amplitude_a: f64,
+    pub freq_hz: f64,
+    pub start_tick: u32,
+}
+
+/// 逐拍波形：`t_ms = tick·T_PWM` 为积分前状态 `t_k`。`iq`/`id` 是物理真值（`iq_true`/`id_true`，A），
+/// `iq_fb`/`id_fb` 是 `FastOutput::i_dq` 反馈值（A），`iq_ref`/`id_ref` 是该拍目标（A）；
+/// `vq_v` 是该拍控制器命令（V，OCPE 影子寄存器于 t_{k+1} 生效），`duty_peak` 是 [t_k, t_{k+1}] 实际占空比峰值。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WaveSample {
     pub tick: u32,
@@ -177,8 +188,11 @@ pub struct WaveSample {
     pub theta_mech: f64,
     pub omega_mech_rpm: f64,
     pub iq_ref: f64,
+    pub id_ref: f64,
     pub iq: f64,
     pub id: f64,
+    pub iq_fb: f64,
+    pub id_fb: f64,
     pub tau_nm: f64,
     pub vq_v: f64,
     pub duty_peak: f64,
@@ -193,6 +207,7 @@ pub struct ClosedLoopConfig {
     pub speed: SpeedMode,
     pub id_ref_a: f64,
     pub iq_ref_a: f64,
+    pub iq_sine: Option<IqSineRef>,
     pub gains: [f64; 3],
     pub boot_offset_code: [u16; 3],
     pub offset_amps: [f64; 3],
@@ -226,6 +241,7 @@ impl ClosedLoopConfig {
             speed: SpeedMode::FixedMechRpm(200.0),
             id_ref_a: 0.0,
             iq_ref_a: 0.9,
+            iq_sine: None,
             gains: [1.03, 0.975, 1.0],
             boot_offset_code: [hw::ADC_MIDSCALE_CODE as u16; 3],
             offset_amps: [0.0; 3],
@@ -285,6 +301,7 @@ impl ClosedLoopConfig {
         if !self.id_ref_a.is_finite() || !self.iq_ref_a.is_finite() {
             return Err("dq 目标含非有限值".to_string());
         }
+        validate_iq_sine(self.iq_sine, matches!(self.target_mode, TargetMode::Dq))?;
         if !self.deadtime_s.is_finite() || self.deadtime_s < 0.0 {
             return Err(format!("deadtime_s 非法：{}", self.deadtime_s));
         }
@@ -326,6 +343,34 @@ impl ClosedLoopConfig {
             SpeedMode::Dynamic { .. } => Err("Dynamic 模式负载参数非法".to_string()),
         }
     }
+}
+
+fn validate_iq_sine(sine: Option<IqSineRef>, dq_mode: bool) -> Result<(), String> {
+    let Some(sine) = sine else {
+        return Ok(());
+    };
+    if !dq_mode {
+        return Err("iq_sine 仅支持 TargetMode::Dq".to_string());
+    }
+    if !sine.bias_a.is_finite()
+        || !sine.amplitude_a.is_finite()
+        || !sine.freq_hz.is_finite()
+        || sine.amplitude_a < 0.0
+        || sine.freq_hz <= 0.0
+        || sine.freq_hz >= crate::PWM_FREQ_HZ * 0.5
+    {
+        return Err(format!("iq_sine 非法：{sine:?}"));
+    }
+    Ok(())
+}
+
+fn iq_reference_at(config: &ClosedLoopConfig, tick: u32) -> f64 {
+    let Some(sine) = config.iq_sine else {
+        return config.iq_ref_a;
+    };
+    let offset = tick.saturating_sub(sine.start_tick);
+    let phase = TAU * sine.freq_hz * f64::from(offset) * T_PWM_S;
+    sine.bias_a + sine.amplitude_a * phase.sin()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1042,7 +1087,7 @@ pub fn run_closed_loop(config: &ClosedLoopConfig) -> Result<ClosedLoopReport, St
             }
             mit_state.iq_ref_a
         } else {
-            config.iq_ref_a
+            iq_reference_at(config, tick)
         };
         iq_ref_samples.push(iq_ref);
 
@@ -1134,6 +1179,7 @@ pub fn run_closed_loop(config: &ClosedLoopConfig) -> Result<ClosedLoopReport, St
 
         let mut next_drive = BridgeState::HiZCoast;
         let mut vq_v = 0.0_f64;
+        let (mut iq_fb, mut id_fb) = (0.0_f64, 0.0_f64);
         if armed {
             let input = fast_input(
                 code,
@@ -1158,6 +1204,8 @@ pub fn run_closed_loop(config: &ClosedLoopConfig) -> Result<ClosedLoopReport, St
             if let Some(result) = output {
                 let (d_v, q_v) = (f64::from(result.v_dq.d_v), f64::from(result.v_dq.q_v));
                 vq_v = q_v;
+                iq_fb = f64::from(result.i_dq.q_amps);
+                id_fb = f64::from(result.i_dq.d_amps);
                 let saturation_margin = (max_volts - 1.0e-3).max(0.0);
                 if d_v * d_v + q_v * q_v >= saturation_margin * saturation_margin {
                     saturated_ticks = saturated_ticks.saturating_add(1);
@@ -1216,8 +1264,11 @@ pub fn run_closed_loop(config: &ClosedLoopConfig) -> Result<ClosedLoopReport, St
                 theta_mech,
                 omega_mech_rpm: plant.omega_m * 60.0 / TAU,
                 iq_ref,
+                id_ref: config.id_ref_a,
                 iq: plant.i_q,
                 id: plant.i_d,
+                iq_fb,
+                id_fb,
                 tau_nm: electromagnetic_torque_nm(Amps::new(plant.i_q)),
                 vq_v,
                 duty_peak: duty_peak_tick,
