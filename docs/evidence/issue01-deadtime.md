@@ -4,7 +4,7 @@
 
 在固定低速稳态离线工况下，启用标定收敛后的死区补偿可显著降低低速电流观察点的死区谐波：硬件死区 200 ns 时含 `iq_h6` 六次项的组合指标 `combined`（区别于仅相电流 5/7 次的 `phase_combined`）从 0.002627 A 降至 0.000322 A（-87.7%），历史仿真死区 500 ns 时从 0.006279 A 降至 0.001107 A（-82.4%）。补偿关闭、未收敛门控、输出限幅与安全约束均保持原行为。
 
-基线 `d7c1d31db6f8b5478b5312d4dba7838c242eadb6` 已包含标定门控死区补偿实现（`software/foc-fast-core/src/motor/chain_svpwm.rs` 的 `apply_deadtime_comp`，经 `software/sim-replay/src/lib.rs` 的 `step_with_deadtime` 接入闭环 SIL）；本次新增固定低速验收测试与证据，未修改生产控制路径、死区硬件配置、保护阈值或 ISR 边界。当前生产固件 20 kHz 路径（`software/firmware/src/bin/main.rs` 的 `run_fast_step`）尚未接入 `apply_deadtime_comp`，本文结论仅限 `sim-replay` 主机离线闭环 SIL。
+基线 `d7c1d31db6f8b5478b5312d4dba7838c242eadb6` 已包含标定门控死区补偿实现（`software/foc-fast-core/src/motor/chain_svpwm.rs` 的 `apply_deadtime_comp`，经 `software/sim-replay/src/lib.rs` 的 `step_with_deadtime` 接入闭环 SIL）；本次新增固定低速验收测试与证据，未修改生产控制路径、死区硬件配置、保护阈值或 ISR 边界。本文原始结论仅限 `sim-replay` 主机离线闭环 SIL；后续生产候选已在 `software/firmware/src/bin/main.rs` 的 `run_fast_step` 调用 `apply_deadtime_comp`（`FastLoop` 已应用有效标定门控），硬件有效性仍缺实板回执。
 
 ## 固定工况与测量窗口
 
@@ -43,7 +43,7 @@
 
 ## 适用范围与未验证项
 
-- 结论限于主机离线闭环 SIL（非 HIL、非实板电流波形），不替代实板死区与采样时序验证；当前生产固件 20 kHz 路径（`software/firmware/src/bin/main.rs` 的 `run_fast_step`）尚未接入 `apply_deadtime_comp`，本文结论仅限 `sim-replay` 主机离线闭环 SIL。
+- 结论限于主机离线闭环 SIL（非 HIL、非实板电流波形），不替代实板死区与采样时序验证；本文原始结论仅限 `sim-replay` 主机离线闭环 SIL；后续生产候选已在 `software/firmware/src/bin/main.rs` 的 `run_fast_step` 调用 `apply_deadtime_comp`（`FastLoop` 已应用有效标定门控），硬件有效性仍缺实板回执。
 - 适用于低速稳态、线性调制区（未深度饱和）且标定已收敛的工况；深度饱和时补偿只保证限幅与安全约束，不宣称降低畸变。
 - 30 rpm 冷启动且仅依赖 TLS 时，低转速欠激励不会发布标定，补偿按现有门控保持关闭；需要启动时有效标定（如已存 A/B 槽标定）后才激活。
 - 500 ns 为仿真名义/历史工况，200 ns 为现行硬件对齐值；两者均在相同固定窗口下对照。
