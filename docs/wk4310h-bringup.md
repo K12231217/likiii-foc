@@ -8,7 +8,7 @@
 - 上电前确认功率板 3V3/5V 无短路、`nFAULT` 上拉正常；首次上电全程电源限流 0.5 A，若电源进入 CC 或母线跌出 7.0–27.0 V 窗口立即断电。
 - 本板通过 `COMP6 + DAC4_CH2 -> TIM1 Break`（`BKE=true`、`SYSCFG_CFGR2` 锁）提供硬件异步过压关桥，软件 OVP/ISR 为次级保护；出现异味、冒烟、异常温升、持续过流、`nFAULT` 拉低、编码器 CRC 连续错误、`isr_overruns > 0` 时立即物理断电并记录。
 - 旧 `hil-open-loop` 固件实测参数是 6.2 V / 78.125 Hz 电频率（按 C2208 台架配置），对 WK4310H 在 24 V 下估算电流约 1.1 A，超过额定 0.9 A 与 0.5 A 限流；**不得直接用于 WK4310H 首上电**。
-- 默认固件当前未把死区补偿接入 20 kHz 路径（仅主机测试与 `sim-replay` 包含）；死区补偿只能先在离线测试验证。
+- 默认固件已在 20 kHz `run_fast_step` 路径接入死区补偿（`apply_deadtime_comp`），仅当 `FastLoop` 已应用有效标定（`calibration_generation != 0`）时生效；未标定或标定无效时原样透传零改动。补偿在离线 SIL 验证，实板效果仍待台架回执。
 - 工具：`cargo xtask flash` / `rtt` / `size` / `verify`；无硬件自检 `python tools/can_host.py --self-test`；CANable2 走 `slcan`，Classic CAN 1 Mbit/s，节点地址 1（`--interface slcan --channel <端口> --bitrate 1000000`）。
 
 ## 1. 离线检查相阻/相感与绝缘
@@ -85,11 +85,11 @@
 1. 在步骤 4/5 通过后，以安全小电流（≤0.3 A 阶跃或按台架条件缓慢来回旋转）运行，保持 `24.0 V / 0.5 A` 限流，观察 RTT `current ... calib_steps=... promo=...` 与 `calib_dropped`，CAN 记录反馈 CSV。
 2. 确认 TLS 在线晋升：`promo` 从 0 增至 >0、`calib_steps` 正常累积、`calib_dropped=0`。
 3. 默认固件不会自动把 TLS 新增益写 Flash（`calib_persist` 仅在 `hil-calib-rww` 构型触发）；需要保留增益时，按受控断桥写盘流程单独执行并在重启后核对记录仍包含有效编码器对齐字段。
-4. 死区补偿：当前默认固件未在 20 kHz 路径调用该算法，硬件上不执行该项补偿验证；仅以 `cargo test -p foc-fast-core` / `-p sim-replay` 的离线消融测试作为当前证据。
+4. 死区补偿：默认固件在 20 kHz `run_fast_step` 调用 `apply_deadtime_comp`（仅 `FastLoop` 已应用有效标定时使能，输出再夹回 `D_MAX`）；实板效果仍以离线消融与台架回执为准，缺硬件回执前不得宣称硬件有效。
 
 **通过判据**
 - 旋转期间至少 1 次 TLS 晋升（`promo > 0`），`calib_steps` 持续增加，`calib_dropped=0`；`trips=0`、`crc_err=0`、`isr_overruns=0`、`isr_max < 4250`；电源 CV、温度正常。
 - 若执行了增益持久化：`calib_persist wrote=1 fault=0`，回读一致，重启后 `boot_calib loaded=true` 且编码器对齐字段未被清零。
-- 死区补偿仍仅以离线测试通过为证据；报告中保留"默认固件未接线"这一缺口。
+- 死区补偿已接入默认固件调用链，但硬件有效性仍缺台架回执；报告中保留该证据缺口。
 
 **中止红线**：晋升过程出现 trip/过流/过压/欠压/`nFAULT`、编码器丢失或 CRC 错、`isr_overruns>0`、异常温升、电源 CC、写盘时桥未关或回读不一致 ⇒ 立即停止并断电。

@@ -9,7 +9,7 @@
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_3, TAU};
 
 use algorithms::motor::config_motor::KT_NM_PER_A;
-use algorithms::motor::config_policy::CURRENT_BW_RAD_S;
+use algorithms::motor::config_policy::{CURRENT_BW_RAD_S, DEADTIME_COMP_HYST_A};
 use algorithms::{GainGate, GateParams, TlsGainGate, TlsGateStatus, TlsSampleInput, WK4310H};
 use contracts::motor::config_hw as hw;
 use contracts::motor::protocol_safety::{
@@ -63,7 +63,7 @@ pub const OPEN_PHASE_ONSET_TICK: u32 = 512;
 pub const RECONSTRUCT_START_TICK: u32 = 4_000;
 pub const RECONSTRUCT_END_TICK: u32 = 4_500;
 const TRACE_ELECTRICAL_HZ: f64 = 70.0;
-pub(crate) const DEADTIME_HYST_A: f32 = 0.02;
+pub(crate) const DEADTIME_HYST_A: f32 = DEADTIME_COMP_HYST_A;
 const ADC_MAX_CODE_U16: u16 = 4_095;
 pub(crate) const ADC_MAX_CODE: f64 = ADC_MAX_CODE_U16 as f64;
 

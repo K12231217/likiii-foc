@@ -275,6 +275,9 @@ pub(crate) fn load_boot(
         }
     }
     let bank_synced = calib.is_some_and(ipc::publish_calibration);
+    if !bank_synced {
+        calib = None;
+    }
     defmt::info!(
         "boot_calib loaded={} slot={=u8} seq={=u32} bank_sync={} a_fault={=u8} b_fault={=u8} off={},{},{}",
         calib.is_some(), slot, seq, bank_synced,

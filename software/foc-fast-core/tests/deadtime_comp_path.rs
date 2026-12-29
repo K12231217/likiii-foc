@@ -1,0 +1,227 @@
+//! 生产 `FastLoop` 死区补偿路径回归：单次施加、未标定逐点零改动、正反转对称。
+
+use contracts::joint::protocol_wire::modulation_to_duty_norm;
+use contracts::motor::config_hw as hw;
+use contracts::motor::protocol_safety::ActiveCalibration;
+use contracts::motor::protocol_types::DqTarget;
+use foc_fast_core::motor::chain_sense::currents;
+use foc_fast_core::{
+    apply_deadtime_comp, DeadtimeCompConfig, DeadtimeCompState, FastInput, FastLoop, FastOutput,
+    MotorParams, SenseParams, SinCos,
+};
+
+const MOTOR: MotorParams = MotorParams {
+    r_ohm: 0.1,
+    ld_h: 1e-4,
+    lq_h: 1e-4,
+    flux_wb: 0.01,
+};
+
+const BW: f32 = 1_000.0;
+const DT: f32 = 50e-6;
+const CFG: DeadtimeCompConfig = DeadtimeCompConfig {
+    dt_duty: 0.01,
+    i_hyst_amps: 0.01,
+};
+
+fn calibrated_loop(generation: u32) -> FastLoop {
+    let Some(mut loop_) = FastLoop::new(SenseParams::nominal(), MOTOR, BW) else {
+        panic!("valid motor params rejected");
+    };
+    let cal = ActiveCalibration::new(generation, [1.0; 3], [hw::ADC_MIDSCALE_CODE; 3]);
+    loop_.set_calibration(&cal);
+    loop_
+}
+
+fn assert_same_bits(left: &FastOutput, right: &FastOutput) {
+    for (l, r) in left.duty.iter().zip(right.duty.iter()) {
+        assert_eq!(l.get().raw(), r.get().raw());
+    }
+    assert_eq!(left.i_dq.d_amps.to_bits(), right.i_dq.d_amps.to_bits());
+    assert_eq!(left.i_dq.q_amps.to_bits(), right.i_dq.q_amps.to_bits());
+    assert_eq!(left.v_dq.d_v.to_bits(), right.v_dq.d_v.to_bits());
+    assert_eq!(left.v_dq.q_v.to_bits(), right.v_dq.q_v.to_bits());
+}
+
+fn duty_differs(left: &FastOutput, right: &FastOutput) -> bool {
+    left.duty
+        .iter()
+        .zip(right.duty.iter())
+        .any(|(l, r)| l.get().raw() != r.get().raw())
+}
+
+#[test]
+fn deadtime_compensation_is_applied_once_on_the_production_step_path() {
+    let Some(mut plain) = FastLoop::new(SenseParams::nominal(), MOTOR, BW) else {
+        panic!("plain loop rejected");
+    };
+    let mut production = calibrated_loop(1);
+    let mut manual = calibrated_loop(1);
+    assert_eq!(production.calibration_generation(), 1);
+    assert_eq!(plain.calibration_generation(), 0);
+    let frame = SinCos { sin: 0.0, cos: 1.0 };
+    let mut manual_state = DeadtimeCompState::default();
+    let mut double_state = DeadtimeCompState::default();
+    for step in 0..32_u32 {
+        let theta = (step as f32) * 0.01;
+        let input = FastInput {
+            code: [2_300, 1_800, 1_900],
+            theta_e_rad: theta,
+            omega_e_rad_s: 0.0,
+            target: DqTarget {
+                d_amps: 0.0,
+                q_amps: 0.0,
+            },
+            vbus_v: 24.0,
+            inv_vbus: 1.0 / 24.0,
+            dt_s: DT,
+        };
+        let Some(plain_out) = plain.step_with_frame(input, frame) else {
+            panic!("plain step rejected");
+        };
+        let Some(production_out) = production.step_with_frame_deadtime(input, frame, CFG, true)
+        else {
+            panic!("production step rejected");
+        };
+        let Some(mut manual_out) = manual.step_with_frame(input, frame) else {
+            panic!("manual step rejected");
+        };
+        let phase_i = currents(&manual.sense(), input.code);
+        manual_out.duty =
+            apply_deadtime_comp(manual_out.duty, phase_i, CFG, &mut manual_state, true);
+        assert_same_bits(&production_out, &manual_out);
+        assert!(
+            duty_differs(&plain_out, &production_out),
+            "compensated duty must differ from uncompensated"
+        );
+        let double_duty =
+            apply_deadtime_comp(manual_out.duty, phase_i, CFG, &mut double_state, true);
+        assert!(
+            production_out
+                .duty
+                .iter()
+                .zip(double_duty.iter())
+                .any(|(once, twice)| once.get().raw() != twice.get().raw()),
+            "production path must apply deadtime compensation exactly once"
+        );
+    }
+}
+
+#[test]
+fn uncalibrated_and_invalid_calibration_are_pointwise_zero_change() {
+    let Some(mut plain) = FastLoop::new(SenseParams::nominal(), MOTOR, BW) else {
+        panic!("plain loop rejected");
+    };
+    let Some(mut uncalibrated) = FastLoop::new(SenseParams::nominal(), MOTOR, BW) else {
+        panic!("uncalibrated loop rejected");
+    };
+    assert_eq!(uncalibrated.calibration_generation(), 0);
+    let Some(mut invalid) = FastLoop::new(SenseParams::nominal(), MOTOR, BW) else {
+        panic!("invalid loop rejected");
+    };
+    let mut tampered = ActiveCalibration::new(3, [1.0; 3], [hw::ADC_MIDSCALE_CODE; 3]);
+    tampered.crc ^= 1;
+    invalid.set_calibration(&tampered);
+    assert_eq!(invalid.calibration_generation(), 0);
+    for step in 0..64_u32 {
+        let theta = (step as f32) * 0.03;
+        let (sin, cos) = theta.sin_cos();
+        let frame = SinCos { sin, cos };
+        let input = FastInput {
+            code: [2_100, 2_020, 2_010],
+            theta_e_rad: theta,
+            omega_e_rad_s: 12.0,
+            target: DqTarget {
+                d_amps: 0.0,
+                q_amps: 0.0,
+            },
+            vbus_v: 24.0,
+            inv_vbus: 1.0 / 24.0,
+            dt_s: DT,
+        };
+        let Some(plain_out) = plain.step_with_frame(input, frame) else {
+            panic!("plain step rejected");
+        };
+        let Some(uncal_out) = uncalibrated.step_with_frame_deadtime(input, frame, CFG, false)
+        else {
+            panic!("uncalibrated step rejected");
+        };
+        assert_same_bits(&plain_out, &uncal_out);
+        let Some(invalid_out) = invalid.step_with_frame_deadtime(
+            input,
+            frame,
+            CFG,
+            invalid.calibration_generation() != 0,
+        ) else {
+            panic!("invalid-cal step rejected");
+        };
+        assert_same_bits(&plain_out, &invalid_out);
+    }
+}
+
+fn duty_delta(left: &FastOutput, right: &FastOutput) -> [f32; 3] {
+    let mut delta = [0.0_f32; 3];
+    for (slot, (l, r)) in delta
+        .iter_mut()
+        .zip(left.duty.iter().zip(right.duty.iter()))
+    {
+        *slot = modulation_to_duty_norm(*l) - modulation_to_duty_norm(*r);
+    }
+    delta
+}
+
+#[test]
+fn calibrated_deadtime_forward_and_reverse_waveforms_are_opposite() {
+    let frame = SinCos { sin: 0.0, cos: 1.0 };
+    let pos_input = FastInput {
+        code: [2_300, 1_800, 1_900],
+        theta_e_rad: 0.0,
+        omega_e_rad_s: 0.0,
+        target: DqTarget {
+            d_amps: 0.0,
+            q_amps: 0.0,
+        },
+        vbus_v: 24.0,
+        inv_vbus: 1.0 / 24.0,
+        dt_s: DT,
+    };
+    let neg_input = FastInput {
+        code: [1_800, 2_300, 2_200],
+        ..pos_input
+    };
+    let Some(mut plain_pos) = FastLoop::new(SenseParams::nominal(), MOTOR, BW) else {
+        panic!("plain pos rejected");
+    };
+    let Some(mut plain_neg) = FastLoop::new(SenseParams::nominal(), MOTOR, BW) else {
+        panic!("plain neg rejected");
+    };
+    let mut cal_pos = calibrated_loop(1);
+    let mut cal_neg = calibrated_loop(1);
+    let Some(base_pos) = plain_pos.step_with_frame(pos_input, frame) else {
+        panic!("base pos rejected");
+    };
+    let Some(base_neg) = plain_neg.step_with_frame(neg_input, frame) else {
+        panic!("base neg rejected");
+    };
+    let Some(comp_pos) = cal_pos.step_with_frame_deadtime(pos_input, frame, CFG, true) else {
+        panic!("comp pos rejected");
+    };
+    let Some(comp_neg) = cal_neg.step_with_frame_deadtime(neg_input, frame, CFG, true) else {
+        panic!("comp neg rejected");
+    };
+    let delta_pos = duty_delta(&comp_pos, &base_pos);
+    let delta_neg = duty_delta(&comp_neg, &base_neg);
+    let [dp_a, dp_b, dp_c] = delta_pos;
+    let [dn_a, dn_b, dn_c] = delta_neg;
+    assert!(
+        dp_a < -0.005 && dp_b > 0.005 && dp_c > 0.005,
+        "{delta_pos:?}"
+    );
+    assert!(
+        dn_a > 0.005 && dn_b < -0.005 && dn_c < -0.005,
+        "{delta_neg:?}"
+    );
+    for (pos, neg) in delta_pos.iter().zip(delta_neg.iter()) {
+        assert!((*pos + *neg).abs() < 0.002, "pos={pos} neg={neg}");
+    }
+}

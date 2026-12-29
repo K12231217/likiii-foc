@@ -4,7 +4,7 @@ use contracts::joint::config_budget as budget;
 use contracts::joint::protocol_icd::{NODE_ADDR_MAX, NODE_ADDR_MIN};
 use contracts::motor::config_hw as hw;
 
-pub const CURRENT_BW_RAD_S: f32 = 1_000.0;
+pub const CURRENT_BW_RAD_S: f32 = 2_700.0;
 /// 电压矢量上限系数 `max_v_mag = VOLTAGE_MARGIN·vbus/√3`，与 SVPWM 逐相上限同源。
 pub const VOLTAGE_MARGIN: f32 = hw::D_MAX;
 pub const SUPERVISOR_TASK_STALL_US: u32 = 20 * budget::ISR_PERIOD_US;
@@ -16,7 +16,9 @@ pub const ZERO_OFFSET_TOL_LSB: f32 = 512.0;
 /// 超过即视为 `2048` 堆码等异常，拒绝沿用旧存储零偏（绝不静默覆盖实测）。
 pub const BOOT_OFFSET_MATCH_LSB: f32 = 4.0;
 
+pub const DEADTIME_COMP_HYST_A: f32 = 0.02;
 const _: () = assert!(CURRENT_BW_RAD_S > 0.0);
+const _: () = assert!(DEADTIME_COMP_HYST_A > 0.0);
 const _: () = assert!(VOLTAGE_MARGIN > 0.0 && VOLTAGE_MARGIN <= 1.0);
 const _: () = assert!(SUPERVISOR_TASK_STALL_US > budget::ISR_PERIOD_US);
 const _: () = assert!(ZERO_OFFSET_TOL_LSB > 0.0 && ZERO_OFFSET_TOL_LSB < hw::ADC_MIDSCALE_CODE);
