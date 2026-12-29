@@ -37,8 +37,8 @@ pub use closed_loop::{
     classify_operating_regime, deadtime_phase_volts, electromagnetic_torque_nm,
     inverter_voltage_dq, phase_currents, plant_derivative, quantize, rc_update, rc_update_checked,
     rk4_step, run_closed_loop, snap_coast, ClosedLoopConfig, ClosedLoopReport, EncoderModel,
-    GainStep, MitGains, MitLoop, MitReference, MitTrajectory, OperatingRegime, PlantDeriv,
-    PlantState, SpeedMode, TargetMode, WaveSample, CONVERGENCE_PPM, SIL_SUBSTEPS,
+    GainStep, IqSineRef, MitGains, MitLoop, MitReference, MitTrajectory, OperatingRegime,
+    PlantDeriv, PlantState, SpeedMode, TargetMode, WaveSample, CONVERGENCE_PPM, SIL_SUBSTEPS,
 };
 pub use csv_bridge::{frames_from_csv, frames_to_csv, RAW_TRACE_CSV_HEADER};
 pub use foc_fast_core::motor::chain_mit::MitLimits;
