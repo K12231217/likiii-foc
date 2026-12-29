@@ -78,6 +78,67 @@ impl Pi {
         };
         self.preload_v(next);
     }
+    /// 饱和时电阻压降跟踪反算：积分下限/上限不越过 `v_eq = R̂·i_meas`，
+    /// 同时受上一拍、正常积分候选与可用 PI 电压夹紧；线性区保持原反算路径。
+    /// 生产 `CurrentLoop` 的 `Pi` 限幅为无穷大，`update_with_p` 已把候选写入 `integral_v`。
+    #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
+    #[inline(always)]
+    pub(crate) fn clamp_back_calc_tracked(
+        &mut self,
+        v_clamped: f32,
+        v_unclamped: f32,
+        u_pi: f32,
+        p_v: f32,
+        prev_i: f32,
+        v_eq: f32,
+    ) {
+        let candidate_v = self.integral_v;
+        let back = u_pi - p_v;
+        let next = if v_clamped < v_unclamped {
+            let lower = if prev_i < 0.0 { prev_i } else { 0.0 };
+            let top = if candidate_v < u_pi {
+                candidate_v
+            } else {
+                u_pi
+            };
+            let upper = if top > lower { top } else { lower };
+            let floor = if v_eq < lower {
+                lower
+            } else if v_eq > upper {
+                upper
+            } else {
+                v_eq
+            };
+            if back > floor {
+                back
+            } else {
+                floor
+            }
+        } else if v_clamped > v_unclamped {
+            let upper = if prev_i > 0.0 { prev_i } else { 0.0 };
+            let bottom = if candidate_v > u_pi {
+                candidate_v
+            } else {
+                u_pi
+            };
+            let lower = if bottom < upper { bottom } else { upper };
+            let ceil = if v_eq < lower {
+                lower
+            } else if v_eq > upper {
+                upper
+            } else {
+                v_eq
+            };
+            if back < ceil {
+                back
+            } else {
+                ceil
+            }
+        } else {
+            back
+        };
+        self.preload_v(next);
+    }
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     pub fn update(&mut self, setpoint_a: f32, measurement_a: f32, dt_s: f32) -> f32 {
         self.update_with_p(setpoint_a, measurement_a, dt_s)

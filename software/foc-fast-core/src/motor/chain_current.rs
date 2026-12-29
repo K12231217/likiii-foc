@@ -131,19 +131,23 @@ impl CurrentLoop {
         } else {
             clamp_vq_saturated(vq_unclamped, remaining_v2)
         };
-        self.pi_d.clamp_back_calc(
+        let v_eq_d = self.params.r_ohm * i_dq.d_amps;
+        let v_eq_q = self.params.r_ohm * i_dq.q_amps;
+        self.pi_d.clamp_back_calc_tracked(
             vd_v,
             vd_unclamped,
             vd_v + dec_vd,
             pi_d.proportional_v,
             prev_id,
+            v_eq_d,
         );
-        self.pi_q.clamp_back_calc(
+        self.pi_q.clamp_back_calc_tracked(
             vq_v,
             vq_unclamped,
             vq_v - dec_vq - dec_bemf,
             pi_q.proportional_v,
             prev_iq,
+            v_eq_q,
         );
         DqVolts {
             d_v: vd_v,
