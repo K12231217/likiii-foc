@@ -6,7 +6,10 @@ use contracts::motor::protocol_types::{ClampedModulation, DqTarget, DqVolts};
 use crate::motor::chain_current::{CurrentLoop, MotorParams};
 use crate::motor::chain_foc::{clarke, inverse_park_with, park_with, sin_cos, Dq, SinCos};
 use crate::motor::chain_sense::{currents, SenseParams};
-use crate::motor::chain_svpwm::{normalize_volts_with_inv, space_vector_pwm};
+use crate::motor::chain_svpwm::{
+    apply_deadtime_comp, normalize_volts_with_inv, space_vector_pwm, DeadtimeCompConfig,
+    DeadtimeCompState,
+};
 
 /// 20 kHz 单拍纯输入快照。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,19 +36,36 @@ pub struct FastOutput {
 pub struct FastLoop {
     sense: SenseParams,
     current: CurrentLoop,
+    deadtime: DeadtimeCompState,
+    calib_generation: u32,
 }
 
 impl FastLoop {
     pub fn new(sense: SenseParams, motor: MotorParams, bandwidth_rad_s: f32) -> Option<Self> {
         let current = CurrentLoop::new(motor, bandwidth_rad_s)?;
-        Some(Self { sense, current })
+        Some(Self {
+            sense,
+            current,
+            deadtime: DeadtimeCompState::default(),
+            calib_generation: 0,
+        })
     }
     pub fn reset(&mut self) {
         self.current.reset();
+        self.deadtime = DeadtimeCompState::default();
     }
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     pub fn set_calibration(&mut self, cal: &ActiveCalibration) {
         self.sense = SenseParams::from_active_calibration(cal);
+        self.calib_generation = if cal.is_valid() && cal.generation > 0 {
+            cal.generation
+        } else {
+            0
+        };
+    }
+    /// 已应用到本控制器的有效标定代次；`0` 表示未标定或标定无效。
+    pub fn calibration_generation(&self) -> u32 {
+        self.calib_generation
     }
     pub fn sense(&self) -> SenseParams {
         self.sense
@@ -61,6 +81,28 @@ impl FastLoop {
     #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
     #[inline]
     pub fn step_with_frame(&mut self, input: FastInput, frame: SinCos) -> Option<FastOutput> {
+        self.step_with_frame_mode(input, frame, None)
+    }
+    /// 同拍 `SinCos` 入口，并在最后一拍占空比上应用标定门控死区补偿。
+    #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
+    #[inline]
+    pub fn step_with_frame_deadtime(
+        &mut self,
+        input: FastInput,
+        frame: SinCos,
+        dt_cfg: DeadtimeCompConfig,
+        calib_converged: bool,
+    ) -> Option<FastOutput> {
+        self.step_with_frame_mode(input, frame, Some((dt_cfg, calib_converged)))
+    }
+    #[cfg_attr(target_arch = "arm", link_section = ".ccmram.text")]
+    #[inline]
+    fn step_with_frame_mode(
+        &mut self,
+        input: FastInput,
+        frame: SinCos,
+        deadtime: Option<(DeadtimeCompConfig, bool)>,
+    ) -> Option<FastOutput> {
         let phase_i = currents(&self.sense, input.code);
         let i_ab = clarke(phase_i);
         let i_dq = park_with(frame, i_ab);
@@ -75,10 +117,13 @@ impl FastLoop {
         let Some((m_alpha, m_beta)) =
             normalize_volts_with_inv(v_ab.alpha_v, v_ab.beta_v, input.inv_vbus)
         else {
-            self.current.reset();
+            self.reset();
             return None;
         };
-        let duty = space_vector_pwm(m_alpha, m_beta);
+        let mut duty = space_vector_pwm(m_alpha, m_beta);
+        if let Some((cfg, converged)) = deadtime {
+            duty = apply_deadtime_comp(duty, phase_i, cfg, &mut self.deadtime, converged);
+        }
         Some(FastOutput { duty, i_dq, v_dq })
     }
 }

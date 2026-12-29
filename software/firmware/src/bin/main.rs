@@ -101,6 +101,7 @@ use {
     foc_fast_core::motor::chain_fast::FastInput,
     foc_fast_core::motor::chain_foc::{sin_cos, SinCos},
     foc_fast_core::motor::chain_sense::currents,
+    foc_fast_core::motor::chain_svpwm::DeadtimeCompConfig,
 };
 #[cfg(feature = "hil-open-loop")]
 use {
@@ -119,6 +120,12 @@ const ENC_RESET_HOLDOFF_FRAMES: u16 = 20;
 const ENC_EXTRAP_MAX_US: u32 = policy::ENC_EXTRAP_MAX_US;
 #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
 const FAST_PUB_DIV: u8 = 20;
+#[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
+const DEADTIME_COMP_CFG: DeadtimeCompConfig = DeadtimeCompConfig::from_timing(
+    config_hw::PWM_DEADTIME_NS as f32 * 1.0e-9,
+    ISR_PERIOD_US as f32 * 1.0e-6,
+    policy::DEADTIME_COMP_HYST_A,
+);
 
 const ENC_FLAG_OK: u32 = 1;
 const ENC_FLAG_MAG_WARN: u32 = 2;
@@ -804,7 +811,8 @@ mod app {
             let (sin, cos) = sin_cos(current.fast_io.enc_theta_e);
             SinCos { sin, cos }
         });
-        match current.fast.step_with_frame(
+        let calibrated = current.fast.calibration_generation() != 0;
+        match current.fast.step_with_frame_deadtime(
             FastInput {
                 code,
                 theta_e_rad: current.fast_io.enc_theta_e,
@@ -815,6 +823,8 @@ mod app {
                 dt_s: (ISR_PERIOD_US as f32) * 1e-6,
             },
             frame,
+            DEADTIME_COMP_CFG,
+            calibrated,
         ) {
             Some(out) => {
                 current.fast_io.fast_i_dq = [out.i_dq.d_amps, out.i_dq.q_amps];
@@ -1227,9 +1237,16 @@ mod app {
                 cortex_m::asm::wfi();
             }
         };
+        let boot_cal = boot.calib.unwrap_or_default();
         if let Some(cal) = boot.calib {
             fast.set_calibration(&cal);
         }
+        let boot_generation = fast.calibration_generation();
+        let boot_snapshot = if boot_generation == 0 {
+            ActiveCalibration::default()
+        } else {
+            boot_cal
+        };
         let mut safety = SafetySupervisor::with_boot_offset(zero_offset);
         if vbus_over {
             latch_trip(&mut safety, TripReason::OverVoltage);
@@ -1293,14 +1310,14 @@ mod app {
                     trace,
                     safety,
                     fast,
-                    active_gen: u32::from(boot.calib.is_some()),
+                    active_gen: boot_generation,
                     max_cycles: 0,
                     bridge_enabled,
                     driver_awake: wake_ok,
                     last_tick: 0,
                     last_duty: Duty::Coast,
                     window_mask: WindowMask { valid: [false; 3] },
-                    cal_snapshot: ActiveCalibration::default(),
+                    cal_snapshot: boot_snapshot,
                     #[cfg(not(any(feature = "hil-open-loop", feature = "hil-enc-align")))]
                     fast_io: FastState {
                         last_code: [0; 3],
@@ -1362,7 +1379,7 @@ mod app {
                     },
                 },
                 tls_gate: TlsGainGate::new_with_offset(zero_offset),
-                promo_gen: u32::from(boot.calib.is_some()),
+                promo_gen: boot_generation,
                 fsm: FsmRuntime::new(false),
                 supervisor: Supervisor::new(boot_beat),
                 boot_fault,
