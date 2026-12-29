@@ -17,8 +17,12 @@ pub const ZERO_OFFSET_TOL_LSB: f32 = 512.0;
 pub const BOOT_OFFSET_MATCH_LSB: f32 = 4.0;
 
 pub const DEADTIME_COMP_HYST_A: f32 = 0.02;
+/// 200 ns 硬件死区实测等效压降约 30.6 mV（24 V 裸定子），折算补偿有效死区约 55 ns。
+pub const DEADTIME_COMP_EFF_NS: f32 = 55.0;
 const _: () = assert!(CURRENT_BW_RAD_S > 0.0);
 const _: () = assert!(DEADTIME_COMP_HYST_A > 0.0);
+const _: () =
+    assert!(DEADTIME_COMP_EFF_NS > 0.0 && DEADTIME_COMP_EFF_NS <= hw::PWM_DEADTIME_NS as f32);
 const _: () = assert!(VOLTAGE_MARGIN > 0.0 && VOLTAGE_MARGIN <= 1.0);
 const _: () = assert!(SUPERVISOR_TASK_STALL_US > budget::ISR_PERIOD_US);
 const _: () = assert!(ZERO_OFFSET_TOL_LSB > 0.0 && ZERO_OFFSET_TOL_LSB < hw::ADC_MIDSCALE_CODE);
