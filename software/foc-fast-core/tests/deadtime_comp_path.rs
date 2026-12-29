@@ -4,6 +4,7 @@ use contracts::joint::protocol_wire::modulation_to_duty_norm;
 use contracts::motor::config_hw as hw;
 use contracts::motor::protocol_safety::ActiveCalibration;
 use contracts::motor::protocol_types::{ClampedModulation, DqTarget, PhaseCurrent, Q15};
+use foc_fast_core::motor::chain_foc::{clarke, park_with};
 use foc_fast_core::motor::chain_sense::currents;
 use foc_fast_core::{
     apply_deadtime_comp, DeadtimeCompConfig, DeadtimeCompState, FastInput, FastLoop, FastOutput,
@@ -86,7 +87,7 @@ fn deadtime_compensation_is_applied_once_on_the_production_step_path() {
         let Some(mut manual_out) = manual.step_with_frame(input, frame) else {
             panic!("manual step rejected");
         };
-        let phase_i = currents(&manual.sense(), input.code);
+        let phase_i = remove_zero_sequence(currents(&manual.sense(), input.code));
         manual_out.duty =
             apply_deadtime_comp(manual_out.duty, phase_i, CFG, &mut manual_state, true);
         assert_same_bits(&production_out, &manual_out);
@@ -187,6 +188,20 @@ fn phase(a: f32, b: f32, c: f32) -> PhaseCurrent {
     }
 }
 
+fn remove_zero_sequence(current: PhaseCurrent) -> PhaseCurrent {
+    let common = (current.a_amps + current.b_amps + current.c_amps) * (1.0 / 3.0);
+    PhaseCurrent {
+        a_amps: current.a_amps - common,
+        b_amps: current.b_amps - common,
+        c_amps: current.c_amps - common,
+    }
+}
+
+fn duty_d_volts(duty: [ClampedModulation; 3], vbus_v: f32) -> f32 {
+    let [d_a, d_b, d_c] = duty.map(modulation_to_duty_norm);
+    (2.0 * d_a - d_b - d_c) * vbus_v / 3.0
+}
+
 fn duty_norm(m: ClampedModulation) -> f32 {
     modulation_to_duty_norm(m)
 }
@@ -271,6 +286,88 @@ fn zero_phase_a_produces_zero_d_axis_disturbance() {
             "history={history:?} d_axis={d_axis} delta=[{da},{db},{dc}]"
         );
     }
+}
+
+const PROD_CFG: DeadtimeCompConfig = DeadtimeCompConfig::from_timing(55.0e-9, DT, 0.02);
+
+#[test]
+fn common_mode_kcl_offset_is_removed_before_deadtime_comp() {
+    let frame = SinCos { sin: 0.0, cos: 1.0 };
+    let sense = SenseParams::nominal();
+    let code = [2_053, 1_861, 2_245];
+    let raw_i = currents(&sense, code);
+    let common = (raw_i.a_amps + raw_i.b_amps + raw_i.c_amps) * (1.0 / 3.0);
+    assert!(
+        (common + 0.0115).abs() < 0.001,
+        "injected common offset={common}"
+    );
+    let balanced = remove_zero_sequence(raw_i);
+    assert!(
+        balanced.a_amps.abs() < 1.0e-6,
+        "balanced ia={}",
+        balanced.a_amps
+    );
+    assert!((balanced.b_amps + balanced.c_amps).abs() < 1.0e-6);
+    assert!(((raw_i.b_amps - raw_i.a_amps) - (balanced.b_amps - balanced.a_amps)).abs() < 1.0e-6);
+    let i_dq = park_with(frame, clarke(raw_i));
+    assert!(i_dq.d_amps.abs() < 1.0e-6, "id={}", i_dq.d_amps);
+    assert!((i_dq.q_amps - 0.5).abs() < 0.005, "iq={}", i_dq.q_amps);
+
+    let input = FastInput {
+        code,
+        theta_e_rad: 0.0,
+        omega_e_rad_s: 0.0,
+        target: DqTarget {
+            d_amps: 0.0,
+            q_amps: i_dq.q_amps,
+        },
+        vbus_v: 24.0,
+        inv_vbus: 1.0 / 24.0,
+        dt_s: DT,
+    };
+    let Some(mut plain) = FastLoop::new(sense, MOTOR, BW) else {
+        panic!("plain loop rejected");
+    };
+    let Some(mut uncalibrated) = FastLoop::new(sense, MOTOR, BW) else {
+        panic!("uncalibrated loop rejected");
+    };
+    let mut production = calibrated_loop(1);
+    let Some(base_out) = plain.step_with_frame(input, frame) else {
+        panic!("plain step rejected");
+    };
+    let Some(prod_out) = production.step_with_frame_deadtime(input, frame, PROD_CFG, true) else {
+        panic!("production step rejected");
+    };
+    let Some(uncal_out) = uncalibrated.step_with_frame_deadtime(input, frame, PROD_CFG, false)
+    else {
+        panic!("uncalibrated step rejected");
+    };
+    assert_eq!(prod_out.v_dq.d_v, 0.0);
+    let v_d_cmd = prod_out.v_dq.d_v;
+    let v_d_prod = duty_d_volts(prod_out.duty, 24.0) - v_d_cmd;
+    assert_eq!(
+        v_d_prod, 0.0,
+        "zero-sequence removal must leave strictly zero d-axis duty residual"
+    );
+
+    let mut raw_state = DeadtimeCompState::default();
+    let raw_duty = apply_deadtime_comp(base_out.duty, raw_i, PROD_CFG, &mut raw_state, true);
+    let v_d_raw = duty_d_volts(raw_duty, 24.0) - v_d_cmd;
+    assert!(
+        (-0.012..-0.008).contains(&v_d_raw),
+        "raw common-mode d-axis leak={v_d_raw}"
+    );
+    let mut manual_state = DeadtimeCompState::default();
+    let manual_duty =
+        apply_deadtime_comp(base_out.duty, balanced, PROD_CFG, &mut manual_state, true);
+    for (got, want) in prod_out.duty.iter().zip(manual_duty.iter()) {
+        assert_eq!(got.get().raw(), want.get().raw());
+    }
+    for (got, want) in base_out.duty.iter().zip(uncal_out.duty.iter()) {
+        assert_eq!(got.get().raw(), want.get().raw());
+    }
+    assert_eq!(base_out.v_dq, uncal_out.v_dq);
+    assert_eq!(base_out.i_dq, uncal_out.i_dq);
 }
 
 #[test]

@@ -45,9 +45,9 @@
 | `lib.motor.chain_foc` | `software/foc-fast-core/src/motor/chain_foc` | `current @8` | impl | Clarke/Park 纯函数；幅值不变 |
 | `lib.motor.chain_svpwm` | `software/foc-fast-core/src/motor/chain_svpwm` | `current @8` | impl | 输出边界 ClampedModulation；D_MAX 夹紧 |
 | `lib.motor.chain_sense` | `software/foc-fast-core/src/motor/chain_sense` | `current @8` | impl | 码到安培；不做零和修正 |
-| `lib.motor.chain_pid` | `software/foc-fast-core/src/motor/chain_pid` | `current @8` | impl | PI 状态唯一写者；抗饱和 |
+| `lib.motor.chain_pid` | `software/foc-fast-core/src/motor/chain_pid` | `current @8` | impl | PI 状态唯一写者；饱和期电阻压降跟踪反算抗饱和 |
 | `lib.motor.chain_current` | `software/foc-fast-core/src/motor/chain_current` | `current @8` | impl | dq 电流环；电压圆唯一限幅 |
-| `lib.motor.chain_fast` | `software/foc-fast-core/src/motor/chain_fast` | `current @8` | impl | 20 kHz 快环纯状态转移入口（零 HAL/标定依赖） |
+| `lib.motor.chain_fast` | `software/foc-fast-core/src/motor/chain_fast` | `current @8` | impl | 20 kHz 快环纯状态转移入口（零 HAL/标定依赖）；死区补偿前去除相电流共模零序 |
 | `lib.motor.chain_sampling` | `software/foc-fast-core/src/motor/chain_sampling.rs` | `current @8` | impl | 控制面 `G_ctl` 窗口分类与 3-of-3/2-of-3 投影；与标定面 `G_cal` 物理分离 |
 | `lib.motor.chain_mit` | `software/foc-fast-core/src/motor/chain_mit.rs` | `ctrl @4` | impl | SI 单位 MIT 阻抗控制律；零 pu、显式力矩限幅 |
 | `lib.joint.service_supervisor` | `software/algorithms/src/joint/service_supervisor` | `calib @2` | impl | 心跳与超时锁存，显式 clear；无状态 CAN 解码与反馈打包由任务调用 |
