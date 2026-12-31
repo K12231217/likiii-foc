@@ -26,6 +26,10 @@ docs/rm0440-*.pdf
 # 它属于上游代码，不是本仓产物。需要时按 docs/reference-implementations.md 的链接重新 clone。
 docs/ref/
 
+# 硬件仅公开 Gerber 生产文件；原理图源工程、网表与 BOM 保留本地，不入库。
+/hardware/pcb/*
+!/hardware/pcb/Gerber_*.zip
+
 # Python helper caches（tools/ 下脚本的产物）
 __pycache__/
 *.pyc

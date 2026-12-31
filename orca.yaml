@@ -1,4 +1,4 @@
-# Orca local workspace setup for mit-motor (Windows + omp / antigravity).
+# Orca local workspace setup for likiii-foc (Windows + omp / antigravity).
 # Runs idempotently on new worktrees to verify the pinned Rust embedded target/components
 # and pre-fetch locked crates across all four independent workspaces.
 # Invokes PowerShell explicitly so setup stays resilient to cmd.exe PATH quoting quirks.

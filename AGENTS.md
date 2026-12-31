@@ -1,4 +1,4 @@
-# mit-motor
+# likiii-foc
 
 Repository source code is truth. Entry points: `cargo xtask help`, `cargo xtask verify`.
 Run `cargo xtask verify` as the single atomic offline gate before finishing; partial subcommands alone do not prove readiness. Do not modify Tier-1 frozen paths listed in `governance/policy.json`.

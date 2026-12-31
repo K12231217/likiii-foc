@@ -1,5 +1,5 @@
 {
-  "mit-motor-zone-guard": {
+  "likiii-foc-zone-guard": {
     "enabled": true,
     "PreToolUse": [
       {
@@ -14,7 +14,7 @@
       }
     ]
   },
-  "mit-motor-stop-verification-gate": {
+  "likiii-foc-stop-verification-gate": {
     "enabled": true,
     "Stop": [
       {

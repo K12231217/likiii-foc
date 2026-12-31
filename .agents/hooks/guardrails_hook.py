@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity lifecycle hook: mit-motor Tier-1/Tier-2/role guard and stop verification gate.
+"""Antigravity lifecycle hook: likiii-foc Tier-1/Tier-2/role guard and stop verification gate.
 
 Single source of truth for all path lists: `governance/policy.json`.
 Honors environment variables:
@@ -296,14 +296,14 @@ def handle_stop(payload: dict) -> dict:
         except subprocess.TimeoutExpired:
             return {
                 "decision": "continue",
-                "reason": "mit-motor stop-gate: `cargo xtask sandbox-check` timed out after 110s.",
+                "reason": "likiii-foc stop-gate: `cargo xtask sandbox-check` timed out after 110s.",
             }
         if res.returncode != 0:
             detail = (res.stdout + res.stderr).strip()
             return {
                 "decision": "continue",
                 "reason": (
-                    f"mit-motor sandbox stop-gate failed (exit {res.returncode}):\n"
+                    f"likiii-foc sandbox stop-gate failed (exit {res.returncode}):\n"
                     f"{detail[-1200:]}"
                 ),
             }
@@ -331,7 +331,7 @@ def handle_stop(payload: dict) -> dict:
         return {
             "decision": "continue",
             "reason": (
-                "mit-motor stop-gate blocked completion: workspace changes fail "
+                "likiii-foc stop-gate blocked completion: workspace changes fail "
                 "governance checks. Fix these (do not relax the gates) before finishing:\n\n"
                 + "\n\n".join(failures)
             ),

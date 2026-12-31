@@ -1,23 +1,34 @@
-# mit-motor
+# likiii-foc
 
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg)](software/firmware/Cargo.toml)
-[![CI](https://github.com/K12231217/mit-motor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/K12231217/mit-motor/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![CI](https://github.com/K12231217/likiii-foc/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/K12231217/likiii-foc/actions/workflows/ci.yml)
 ![MCU: STM32G474](https://img.shields.io/badge/MCU-STM32G474-informational.svg)
+![Driver: MP6540HA](https://img.shields.io/badge/Driver-MP6540HA-informational.svg)
 ![Rust: no_std](https://img.shields.io/badge/Rust-no__std-orange.svg)
 
-基于 STM32G474 与 MP6540HA 的 `no_std` Rust 单关节 FOC 电机控制固件。
+基于 STM32G474 与 MP6540HA 的 `no_std` Rust 单关节 FOC 关节驱动器。固件包含 20 kHz 电流环、三路低边电流在线自校准、独立故障安全内核与 Classic CAN 接口；机械结构沿用开源关节项目 YHorizon-JM。架构设计与模块划分见 [docs/software-architecture.md](docs/software-architecture.md)。
 
-固件包含 20 kHz 电流环、在线低边采样自校准、独立故障安全内核与 Classic CAN 接口。架构设计与模块划分见 [docs/software-architecture.md](docs/software-architecture.md)。
+## 项目亮点
 
-## 支持硬件
+- **20 kHz FOC 电流环**：TIM1 中心对齐 PWM、200 ns 死区插入与死区补偿，三路 ADC 与 PWM 同步注入采样。
+- **低边采样在线自校准**：利用三相 KCL 零和约束在线估计三路相对增益，五层可信闸门筛选发布，A/B 双槽掉电持久化。
+- **故障安全内核**：独立 S-Plane 安全内核，软硬件双级过压保护（COMP6 + DAC4 → TIM1 异步刹车），故障锁存与安全关断态。
+- **Classic CAN + 孪生仿真**：Classic CAN 2.0A 1 Mbit/s 实时协议、黑匣子日志，主机侧闭环孪生与回放（`sim-replay`）。
 
-- **主控 MCU**：STM32G474（STM32G474RBT6，Cortex-M4F 170 MHz）
-- **功率驱动**：MP6540HA（三相独立高/低边输入，低边比例电流采样）
-- **位置编码器**：MT6701（SPI 接口，14-bit 绝对角度与 CRC-6 校验）
-- **CAN 收发器**：SIT3051TK（Classic CAN 1 Mbit/s）
-- **适配电机**：WK4310H（目标关节电机）/ C2208（台架调试电机）
+## 硬件选型
 
-器件参数与电气约束定义在 [software/contracts/src/motor/config_hw.rs](software/contracts/src/motor/config_hw.rs)，外设初始化与板级配置位于 [software/bsp/src/](software/bsp/src)。
+| 器件 | 选型 | 关键参数 / 理由 |
+|---|---|---|
+| 主控 MCU | STM32G474RBT6（目标平台 STM32G491） | Cortex-M4F 170 MHz，LQFP64，128 KB Flash；同系列引脚兼容 |
+| 功率驱动 | **MP6540HA**（MP6540HGU-A-Z） | 50 V / 5 A 三相集成功率级；三相独立高/低边六输入，无 EN 引脚、无片内死区（由 TIM1 BDTR 生成 200 ns 死区），内置 H/H→Hi-Z 互锁；三路双向低边比例电流输出 SOA/SOB/SOC（典型 1/9200 A/A） |
+| 电流采样 | 片内低边比例输出 + 2.5 V 基准偏置端接 | 4.99 kΩ / 4.99 kΩ 偏置网络，灵敏度 0.2712 V/A，12-bit 分辨率 2.251 mA/LSB，电气满量程约 ±4.61 A |
+| 位置编码器 | 双 MT6701 | SPI Mode 1，14-bit 绝对角度 + CRC-6 校验，30/31 齿游标 |
+| CAN 收发器 | SIT3051TK | Classic CAN 2.0A，1 Mbit/s，11-bit 标准帧，单帧 ≤ 8 B |
+| 适配电机 | WK4310H / C2208 | WK4310H：14 极对，24 V / 0.9 A / 0.2 N·m，相间 10.32 Ω / 4.76 mH；C2208：7 极对，台架调试电机 |
+
+**为什么是 MP6540HA**：这颗芯片把三相功率级、栅极驱动和三路双向低边比例电流采样集成在一颗器件里，省掉外部分流电阻与独立运放，适合低成本、紧凑型关节模组；低边采样也与 PWM 下桥臂导通窗口天然同步。代价是数据手册不保证三路之间的相对匹配（单通道绝对传输比 1/10500…1/7800 A/A，围绕典型值约 -12%～+18%）。本项目的核心工作之一，就是用三相 KCL 零和约束在线估计三路相对增益，并用可信闸门、A/B 双槽持久化与故障安全退出保证校准可信。市面上公开使用 MP6540HA 做关节驱动器的案例很少，因此把该选型与采样/校准链路完整公开。
+
+器件参数与电气约束定义在 [software/contracts/src/motor/config_hw.rs](software/contracts/src/motor/config_hw.rs)，外设初始化与板级配置位于 [software/bsp/src/](software/bsp/src/)。
 
 ## 环境准备
 
@@ -56,8 +67,8 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 拉取代码并使用统一构建入口 `cargo xtask` 执行编译与检查：
 
 ```bash
-git clone https://github.com/K12231217/mit-motor.git
-cd mit-motor
+git clone https://github.com/K12231217/likiii-foc.git
+cd likiii-foc
 
 cargo xtask rel       # 编译 Release 固件
 cargo xtask test      # 运行主机侧单元测试与仿真测试
@@ -114,4 +125,6 @@ probe-rs erase --chip STM32G474RB --connect-under-reset
 
 ## 许可证
 
-本项目采用 `MIT OR Apache-2.0` 双许可证发布，详见 [software/firmware/Cargo.toml](software/firmware/Cargo.toml)。
+除 `mechanical/` 外，本仓库内容（固件、工具、脚本与测试，以及 `hardware/pcb/` 下公开的 Gerber 生产文件）统一按 `Apache-2.0` 发布，全文见 [LICENSE](LICENSE)。`hardware/pcb/` 仅公开 `Gerber_PCB14_1_2026-12-31.zip`；原理图源工程、网表与 BOM 不随仓库公开。
+
+`mechanical/` 的机械结构参考并改自 [YHorizon-JM](https://github.com/YHorizon-Robot/YHorizon-JM)（Copyright 2026 YHorizon-JM Authors），沿用其 `CERN-OHL-S-2.0` 许可，详见 [mechanical/README.md](mechanical/README.md)。YHorizon-JM 的软件目录为 `GPL-3.0-only`，本仓库未复制其源码。
